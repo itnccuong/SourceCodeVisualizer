@@ -60,7 +60,8 @@ const VpwOutlineWindow = (function(viewEntity_outline)
     self._vp_createClientTitle (self.vp_title, metatype, titletext, quickhelp, tsOutlineRange);
     self._vp_fillClientarea (self, self.vp_window_clientarea, tsOutlineRange);
 
-    self.vp_commentsVisible = (tsOutlineRange.CLASS_TYPE === "File");
+    self.vp_commentsVisible = tsOutlineRange.CLASS_TYPE === "File"
+      || tsOutlineRange.language === "c" || tsOutlineRange.language === "cpp";
     if (tsOutlineRange.commentHidingError)
     {
       self._vp_commentHidingError = tsOutlineRange.commentHidingError;
@@ -126,6 +127,51 @@ const VpwOutlineWindow = (function(viewEntity_outline)
     if (typeof SourceNavigation !== "undefined")
       SourceNavigation.invalidate(self);
     self.dispatchEvent(new Event("vp_windowMoved"));
+  };
+
+  self.vp_refreshOutline = function(model)
+  {
+    const graph = self.vp_getWorld().vp_graph;
+    const outgoing = [];
+    for (const edge of graph?.edges.values() || [])
+    {
+      if (edge.sourceId !== self.vp_canvasNodeId) continue;
+      outgoing.push({connection: edge.connection, origin: CanvasPersistence.describeOrigin(edge.connection)});
+      edge.connection.vp_rebindSource(self);
+    }
+    // Dispose observers and row listeners before discarding their source DOM.
+    for (const node of self.querySelectorAll("[data-vp-source-surface], .btnOpenDefinition"))
+      node.dispatchEvent(new Event("vp_beforeDelete"));
+    self.vp_title.querySelector(".Window_Titlebar_MetatypeDiv")?.remove();
+    self.vp_title.querySelector(".Window_Titlebar_Title")?.remove();
+    self.vp_window_clientarea.replaceChildren();
+    self.vp_window_clientarea.style.display = "";
+    self.viewEntity.vp_model = model;
+    self._vp_createClientTitle(self.vp_title, model.kind || model.CLASS_TYPE,
+      SyntaxHighlighter.run(model.displayText, model.language).html, model.displayText, model);
+    self._vp_fillClientarea(self, self.vp_window_clientarea, model);
+    self.vp_setCommentsVisible(self.vp_commentsVisible);
+    for (const {connection, origin} of outgoing)
+    {
+      const resolved = CanvasPersistence.resolveOrigin(self, origin);
+      connection._vp_savedOrigin = origin;
+      connection.vp_rebindSource(resolved.sourceElement, resolved.sourceAnchor);
+      connection.title = resolved.fallbackReason || "";
+    }
+    graph?.notifyChanged();
+    self.dispatchEvent(new Event("vp_windowMoved"));
+  };
+
+  self.vp_revealSourceTarget = function()
+  {
+    const target = self.querySelector(".vp-navigation-target, .vp-navigation-target-line");
+    if (!target || !self.isConnected) return;
+    const body = self._vp_expandable.vp_content;
+    const scale = self.vp_getWorld().vp_scale;
+    const source = target.getBoundingClientRect(), viewport = body.getBoundingClientRect();
+    body.scrollTop += (source.top - viewport.top + source.height / 2) / scale - body.clientHeight / 2;
+    if (source.left < viewport.left || source.right > viewport.right)
+      body.scrollLeft += (source.left - viewport.left) / scale;
   };
 
 
@@ -298,7 +344,11 @@ const VpwOutlineWindow = (function(viewEntity_outline)
    {
      console.log("content:");
      console.log(content + "\n\n");
-     let node = new VpwCodeEditor(tsOutlineSymbolText, content, groupParent);
+     const owner = groupParent.viewEntity?.vp_model;
+     const model = OutlineEntityFunctions.isRawSource(owner)
+       ? {...tsOutlineSymbolText, navigationSelection: owner.sourceReference.symbol.selection}
+       : tsOutlineSymbolText;
+     let node = new VpwCodeEditor(model, content, groupParent);
 
      root.appendChild(node);
    }

@@ -1,0 +1,45 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "type": "shell",
+      "command": "npm run build:ext",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "label": "build:ext",
+      "problemMatcher": "$tsc"
+    },
+    {
+      "label": "debug:profile",
+      "type": "process",
+      "command": "node",
+      "args": [
+        "${workspaceFolder}/src/vscodeextension/scripts/prepare-clangd-profile.js",
+        "${env:TMPDIR}/scv-clangd-debug",
+        "${execPath}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "debug:cpp-sample",
+      "type": "process",
+      "command": "node",
+      "args": ["${workspaceFolder}/src/vscodeextension/scripts/prepare-cpp-sample.js"],
+      "problemMatcher": []
+    },
+    {
+      "label": "debug:cpp-sample-extension",
+      "dependsOn": ["debug:cpp-sample", "debug:extension"],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    },
+    {
+      "label": "debug:extension",
+      "dependsOn": ["debug:profile", "build:ext"],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    }
+  ]
+}

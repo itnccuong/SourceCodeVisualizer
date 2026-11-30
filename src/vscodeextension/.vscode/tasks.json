@@ -31,6 +31,36 @@
 			"problemMatcher": [],
 			"label": "npm: compile",
 			"detail": "tsc -p ./"
+		},
+		{
+			"label": "debug:profile",
+			"type": "process",
+			"command": "node",
+			"args": [
+				"${workspaceFolder}/scripts/prepare-clangd-profile.js",
+				"${env:TMPDIR}/scv-clangd-debug",
+				"${execPath}"
+			],
+			"problemMatcher": []
+		},
+		{
+			"label": "debug:cpp-sample",
+			"type": "process",
+			"command": "node",
+			"args": ["${workspaceFolder}/scripts/prepare-cpp-sample.js"],
+			"problemMatcher": []
+		},
+		{
+			"label": "debug:cpp-sample-extension",
+			"dependsOn": ["debug:cpp-sample", "debug:extension"],
+			"dependsOrder": "sequence",
+			"problemMatcher": []
+		},
+		{
+			"label": "debug:extension",
+			"dependsOn": ["debug:profile", "npm: compile"],
+			"dependsOrder": "sequence",
+			"problemMatcher": []
 		}
 	]
 }

@@ -24,7 +24,7 @@ class SourceNavigation
     const original = typeof source === "string" ? source : "";
     const text = this._normalize(original);
     const state = {
-      surface, ownerWindow, rows, original, text,
+      surface, ownerWindow, rows, original, text, language: model.language,
       uri: model.uri || ownerWindow?.viewEntity?.vp_model?.uri,
       sourceRange: this._copyRange(model.displayTextRange),
       definitionRange: this._copyRange(model.definitionRange),
@@ -32,24 +32,75 @@ class SourceNavigation
       lineStarts: this._lineStarts(text),
       originalLineStarts: this._lineStarts(original),
       dirty: true, valid: false, version: 0, deleted: false,
-      runs: [], nodes: new WeakMap(), anchors: new WeakMap(), observer: null
+      runs: [], nodes: new WeakMap(), anchors: new WeakMap(), observer: null,
+      includes: [], includeElements: new WeakMap()
     };
     this._surfaces.set(surface, state);
     surface.vp_request_outline_for_selection = () => this.request(surface);
 
+    const document = surface.ownerDocument;
+    let includePress = null, activatedInclude = null;
+    const modified = event => event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
+    const stopTracking = () => {
+      document.removeEventListener("mousemove", onMouseMove, true);
+      document.removeEventListener("mouseup", stopTracking, true);
+    };
+    const onMouseMove = event => {
+      if (includePress && Math.hypot(event.clientX - includePress.x, event.clientY - includePress.y) > 4)
+        includePress.dragged = true;
+    };
     const onMouseDown = event => {
+      stopTracking();
+      includePress = null;
+      if (event.detail < 2) activatedInclude = null;
       if (event.button !== 0 || !this._hitsSource(state, event)) return;
       event.stopPropagation();
       // Focusing the window changes its stacking order, not the native selection.
       ownerWindow?.vp_focus();
+      const include = this._includeForTarget(state, event.target);
+      if (include && !modified(event))
+      {
+        includePress = {include, x: event.clientX, y: event.clientY, dragged: false};
+        document.addEventListener("mousemove", onMouseMove, true);
+        document.addEventListener("mouseup", stopTracking, true);
+      }
+    };
+    const onClick = event => {
+      const include = this._includeForTarget(state, event.target);
+      if (!include || event.button !== 0 || modified(event) || !includePress
+        || includePress.include !== include || includePress.dragged
+        || Math.hypot(event.clientX - includePress.x, event.clientY - includePress.y) > 4) return;
+      const selection = document.defaultView.getSelection();
+      if (this._selectionBelongsTo(surface, selection) && !selection.isCollapsed) return;
+      event.stopPropagation();
+      if (event.detail > 1 && activatedInclude === include) return;
+      if (this._requestInclude(state, include)) activatedInclude = include;
     };
     const onDoubleClick = event => {
       if (!this._hitsSource(state, event)) return;
       event.stopPropagation();
-      this.request(surface);
+      const include = this._includeForTarget(state, event.target);
+      if (include)
+      {
+        if (event.button === 0 && !modified(event) && !includePress?.dragged && activatedInclude !== include)
+          this._requestInclude(state, include);
+        activatedInclude = null;
+      }
+      else this.request(surface);
+    };
+    const onDragStart = () => { if (includePress) includePress.dragged = true; };
+    const onKeyDown = event => {
+      const include = this._includeForTarget(state, event.target);
+      if (!include || event.key !== "Enter" || event.repeat || modified(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this._requestInclude(state, include);
     };
     surface.addEventListener("mousedown", onMouseDown);
     surface.addEventListener("dblclick", onDoubleClick);
+    surface.addEventListener("click", onClick);
+    surface.addEventListener("dragstart", onDragStart);
+    surface.addEventListener("keydown", onKeyDown);
 
     // Code editors forward their existing change observer instead of installing
     // a second observer over the same editable subtree.
@@ -65,8 +116,12 @@ class SourceNavigation
       if (state.deleted) return;
       state.deleted = true;
       state.observer?.disconnect();
+      stopTracking();
       surface.removeEventListener("mousedown", onMouseDown);
       surface.removeEventListener("dblclick", onDoubleClick);
+      surface.removeEventListener("click", onClick);
+      surface.removeEventListener("dragstart", onDragStart);
+      surface.removeEventListener("keydown", onKeyDown);
       ownerWindow?.removeEventListener("vp_beforeDelete", state.dispose);
       surface.removeEventListener("vp_beforeDelete", state.dispose);
       this._surfaces.delete(surface);
@@ -75,6 +130,7 @@ class SourceNavigation
     ownerWindow?.addEventListener("vp_beforeDelete", state.dispose);
     surface.addEventListener("vp_beforeDelete", state.dispose);
     this._ensureIndex(state);
+    this._decorateIncludes(state);
     return surface;
   }
 
@@ -95,13 +151,19 @@ class SourceNavigation
     const state = this._surfaces.get(surface);
     if (!state || state.deleted) return null;
     const selection = surface.ownerDocument.defaultView.getSelection();
-    if (!this._selectionBelongsTo(surface, selection)) return null;
+    const selectedHere = this._selectionBelongsTo(surface, selection);
+    const focusedInclude = this._includeForTarget(state, surface.ownerDocument.activeElement);
+    if (!selectedHere && !focusedInclude) return null;
     this._flush(state);
     if (!this._ensureIndex(state)) return null;
+    if (!selectedHere)
+      return this._captureOffsets(state, focusedInclude.start + 1, focusedInclude.end - 1);
     const selected = selection.getRangeAt(0);
     let start = this._pointOffset(state, selected.startContainer, selected.startOffset);
     let end = this._pointOffset(state, selected.endContainer, selected.endOffset);
     if (start === null || end === null) return null;
+    const include = state.includes.find(candidate => start >= candidate.start && end <= candidate.end);
+    if (include) return this._captureOffsets(state, include.start + 1, include.end - 1);
     if (selected.collapsed)
     {
       const identifier = this._identifierAt(state.text, start);
@@ -118,7 +180,8 @@ class SourceNavigation
     const state = this._surfaces.get(surface);
     if (!state || state.deleted) return false;
     const selection = surface.ownerDocument.defaultView.getSelection();
-    if (!state.definitionRange && !this._selectionBelongsTo(surface, selection)) return false;
+    if (!state.definitionRange && !this._selectionBelongsTo(surface, selection)
+      && !this._includeForTarget(state, surface.ownerDocument.activeElement)) return false;
     this._flush(state);
     if (!this._ensureIndex(state)) return this._reportMappingError(state);
 
@@ -134,6 +197,12 @@ class SourceNavigation
     else captured = this.capture(surface);
     if (!captured) return false;
 
+    return this._openCaptured(state, captured);
+  }
+
+  static _openCaptured(state, captured)
+  {
+    const surface = state.surface;
     const anchor = {
       surface, uri: captured.uri, range: captured.range,
       offsets: captured.offsets, fallbackElement: state.compact ? surface : null
@@ -141,6 +210,64 @@ class SourceNavigation
     state.ownerWindow.vp_getWorld().vp_outline_openSymbolAt(
       captured.uri, captured.range[0], captured.range[1], surface, anchor);
     return true;
+  }
+
+  static _includeForTarget(state, target)
+  {
+    const element = target?.nodeType === Node.TEXT_NODE ? target.parentElement : target;
+    return state.includeElements.get(element?.closest?.(".vp-include-link")) || null;
+  }
+
+  static _requestInclude(state, include)
+  {
+    this._flush(state);
+    if (!this._ensureIndex(state)) return this._reportMappingError(state);
+    return this._openCaptured(state, this._captureOffsets(state, include.start + 1, include.end - 1));
+  }
+
+  static _decorateIncludes(state)
+  {
+    if (!state.valid || state.compact || state.language !== "c" && state.language !== "cpp") return;
+    const pattern = /^[ \t]*#[ \t]*include[ \t]*("[^"\n]+"|<[^>\n]+>)/gm;
+    for (const match of state.text.matchAll(pattern))
+    {
+      if (match.index === 0 && state.sourceRange[0].character !== 0) continue;
+      // A continued macro replacement is not a new preprocessing directive.
+      if (match.index > 1 && state.text[match.index - 2] === "\\") continue;
+      const start = match.index + match[0].length - match[1].length;
+      const end = start + match[1].length;
+      const hash = this._domPoint(state, match.index + match[0].indexOf("#"), false);
+      const from = this._domPoint(state, start, false), to = this._domPoint(state, end, true);
+      const meta = hash?.node.parentElement.closest(".hljs-meta");
+      // Highlighting supplies lexical context: comments and raw/multiline strings
+      // containing "#include" are not navigation links.
+      if (!meta || !from || !to || !meta.contains(from.node) || !meta.contains(to.node)
+        || meta.closest(".hljs-comment, .vp-comment-span")) continue;
+      state.includes.push({start, end, from, to});
+    }
+    // Reverse order keeps earlier text-node offsets intact while ranges split DOM.
+    for (let index = state.includes.length - 1; index >= 0; --index)
+    {
+      const include = state.includes[index];
+      const range = state.surface.ownerDocument.createRange();
+      range.setStart(include.from.node, include.from.offset);
+      range.setEnd(include.to.node, include.to.offset);
+      const link = state.surface.ownerDocument.createElement("span");
+      link.className = "vp-include-link";
+      link.setAttribute("role", "link");
+      link.tabIndex = 0;
+      link.title = "Open included header (F12)";
+      link.appendChild(range.extractContents());
+      range.insertNode(link);
+      state.includeElements.set(link, include);
+      delete include.from;
+      delete include.to;
+    }
+    if (state.includes.length)
+    {
+      state.dirty = true;
+      this._ensureIndex(state);
+    }
   }
 
   /** Return a screen-space final-codepoint rectangle, or an explicit fallback.
@@ -497,6 +624,31 @@ class SourceNavigation
   {
     gController.outline_reportError(state.surface, "Source mapping unavailable",
       "The displayed text no longer matches its source. Reopen the node before navigating.");
+    return true;
+  }
+
+  // Reveal a local declaration directly in the immutable body that contains it.
+  static selectBodyTarget(surface, model)
+  {
+    const state = this._surfaces.get(surface);
+    const selection = this._copyRange(model.sourceReference?.symbol?.selection);
+    if (!state?.rows || !selection || !state.sourceRange || state.uri !== model.uri
+        || state.ownerWindow.viewEntity.vp_model.sourceReference?.documentHash !== model.sourceReference.documentHash)
+      return false;
+    this._flush(state);
+    if (!this._ensureIndex(state)) return false;
+    const start = this._offsetAtPosition(state, selection[0]);
+    const end = this._offsetAtPosition(state, selection[1]);
+    if (start === null || end === null || start >= end) return false;
+    const from = this._domPoint(state, start, false), to = this._domPoint(state, end, true);
+    if (!from || !to || !this._visible(from.node.parentElement)) return false;
+    const range = surface.ownerDocument.createRange();
+    range.setStart(from.node, from.offset);
+    range.setEnd(to.node, to.offset);
+    const nativeSelection = surface.ownerDocument.getSelection();
+    nativeSelection.removeAllRanges();
+    nativeSelection.addRange(range);
+    from.node.parentElement.scrollIntoView({block: "nearest", inline: "nearest"});
     return true;
   }
 

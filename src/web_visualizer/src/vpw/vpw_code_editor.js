@@ -57,6 +57,7 @@ const VpwCodeEditor = (function(tsOutlineSymbolText, content, groupParent)
       };
       if (self._vp_groupParent)
          self._vp_groupParent.addEventListener ("vp_beforeDelete", disconnect);
+      self.addEventListener("vp_beforeDelete", disconnect);
    };
 
    // -------------------------------------------------------
@@ -221,6 +222,16 @@ const VpwCodeEditor = (function(tsOutlineSymbolText, content, groupParent)
                commentTextLen += span.textContent.trim().length;
             if (line.trim().length > 0 && commentTextLen >= line.trim().length)
                row.setAttribute("data-vp-comment-only", "true");
+         }
+
+         const target = SourceNavigation._copyRange(tsOutlineSymbolText.navigationSelection);
+         if (target && docLine >= target[0].line && docLine <= target[1].line)
+         {
+            const start = docLine === target[0].line ? Math.max(0, target[0].character - lineDocCharOffset) : 0;
+            const end = docLine === target[1].line ? Math.min(line.length, target[1].character - lineDocCharOffset) : line.length;
+            if (start < end) wrapRowRange(row, start, end, "vp-navigation-target");
+            else if (target[0].line === target[1].line && target[0].character === target[1].character)
+               row.classList.add("vp-navigation-target-line");
          }
 
          rows.appendChild(row);

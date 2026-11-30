@@ -65,6 +65,9 @@ async function choices(targets: readonly DefinitionTarget[]): Promise<Definition
       : path.posix.relative(commonDirectory, uri.path) || filename;
     const description = `${location}:${selectionRange.start.line + 1}:${selectionRange.start.character + 1}`;
     const facts = [declarationKind(uri), origin(uri)];
+    if (selectionRange.isEmpty && selectionRange.start.line === 0 && selectionRange.start.character === 0) {
+      return {label: filename, description, detail: facts.join(' · '), target};
+    }
     try {
       const key = uri.toString();
       let entry = documents.get(key);
@@ -82,10 +85,9 @@ async function choices(targets: readonly DefinitionTarget[]): Promise<Definition
         documents.set(key, entry);
       }
       const {document, symbols, contextUnavailable} = await entry;
-      const isFile = selectionRange.isEmpty && selectionRange.start.isEqual(new vscode.Position(0, 0));
-      const declaration = isFile ? undefined : containingSymbol(document, symbols, selectionRange.start);
+      const declaration = containingSymbol(document, symbols, selectionRange.start);
       // Providers often select only an identifier. Show its declaration line, not just that name.
-      const label = isFile ? filename : document.lineAt(selectionRange.start.line).text.trim() || filename;
+      const label = document.lineAt(selectionRange.start.line).text.trim() || filename;
       if (declaration && declaration.children.length) {
         const names = [...new Set(declaration.children.map(child => child.name))];
         const members = [vscode.SymbolKind.Class, vscode.SymbolKind.Interface, vscode.SymbolKind.Enum,

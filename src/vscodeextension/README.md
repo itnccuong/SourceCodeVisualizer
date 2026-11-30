@@ -15,7 +15,8 @@ Definition detection finds the symbol or source you want to explore. The parser 
 | Python, YAML | **Python:** VS Code Python tooling / Pylance; select your project's interpreter.<br>**YAML:** Dedicated structure and alias/anchor lookup; no external YAML language server required. | **Python:** Bundled Lezer Python (`@lezer/python`) and dedicated adapter.<br>**YAML:** Bundled `yaml` AST/CST parser and dedicated source mapping. | **Supported.** Python is the primary code validation target; YAML support covers configuration structure, not Helm execution or Kubernetes dependency analysis. |
 | JavaScript, TypeScript | VS Code 1.146+ built-in JavaScript/TypeScript language provider. | Bundled TypeScript **6.0.3** syntax parser (`typescript-parser`); `.js/.mjs/.cjs`, `.ts/.mts/.cts` and `.d.ts/.d.mts/.d.cts`. | **Supported.** Modern declarations, variables, callbacks and cross-family definition navigation; semantic targets remain the language provider's authority. |
 | TSX | VS Code's built-in TypeScript language provider. | Bundled TypeScript **6.0.3** in TSX mode. | **Experimental.** Not certified by the JS/TS support scope. |
-| C, C++, Java, PHP, Dart | An installed language provider for the relevant language exposing VS Code symbols and definitions. | Inherited generic brace/semicolon heuristics, **not language-specific syntax parsers**. | **Legacy / best effort.** No fork-level support validation; C/C++ has known parsing limitations. |
+| C, C++ | Read source without a compiler. For definitions, use the VS Code **clangd** extension with the project's compile commands. | Files and functions display continuous code. Double-click an identifier or press F12: follow a call to its function, or select a local declaration in place. Inactive code remains readable. | Experimental. |
+| Java, PHP, Dart | An installed language provider exposing VS Code symbols and definitions. | Generic brace/semicolon heuristics. | Legacy / best effort. |
 
 This fork replaces legacy declaration-boundary heuristics with syntax-aware parsing for Python and JavaScript/TypeScript/TSX. For code, the bundled parsers **do not replace Pylance or the language server**.
 
@@ -82,6 +83,16 @@ Disable or uninstall the previous **Source Code Visualizer (Local)** build befor
 4. Double-click source identifiers, or use **F12**, to continue exploring.
 
 To start from a whole file, right-click it in Explorer → **Visualize This**. The Command Palette also provides **Visual Programming: Visualize File** and **Visual Programming: Load from Canvas**.
+
+### C and C++: what to install
+
+- **Read source:** VS Code 1.146+ and this visualizer suffice. No compiler or successful build is required.
+- **Follow definitions:** Install [clangd for VS Code](https://marketplace.visualstudio.com/items?itemName=llvm-vs-code-extensions.vscode-clangd). It needs the **clangd executable**: check `clangd --version`. If missing, use the extension’s install prompt or the [clangd setup guide](https://clangd.llvm.org/installation). Microsoft C/C++ is not also required.
+- **Resolve project code accurately:** Open the project **folder** with its headers, SDK and compile flags. For CMake with Ninja or Makefiles, run `cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. For other build systems, use their compilation database. If clangd cannot find it, add `"clangd.arguments": ["--compile-commands-dir=/path/to/build"]` to workspace settings.
+
+Try **F12** on a known function call in the editor, then on the canvas. If both fail, check clangd diagnostics for missing headers or flags. For example, `<bits/stdc++.h>` needs GNU libstdc++ headers; clangd does not supply them. GCC is not required for every project.
+
+Click a literal filename in `#include "header.h"` or `#include <header.h>` on the canvas to open the header as a file node. If the editor has no target, the canvas checks beside the including file for quoted includes, then searches the open project for the requested path. If several files match, choose one. This helps you read source; it does not fix missing compiler include paths.
 
 ## Canvas controls
 

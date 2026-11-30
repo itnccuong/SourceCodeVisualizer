@@ -12,10 +12,30 @@
 			"runtimeExecutable": "${execPath}",
 			"args": [
 				"--extensionDevelopmentPath=${workspaceFolder}",
-				"--disable-extension=visualprogrammingx.sourcecodevisualizer-local"
+				"--extensionDevelopmentPath=${workspaceFolder}/.vscode-test/clangd-extensions/llvm-vs-code-extensions.vscode-clangd-0.6.0",
+				"--disable-extension=ms-vscode.cpptools",
+				"--skip-welcome",
+				"--skip-release-notes"
 			],
 			"outFiles": ["${workspaceFolder}/out/**/*.js"],
-			"preLaunchTask": "npm: compile",
+			"preLaunchTask": "debug:extension",
+			"sourceMaps": true,
+		},
+		{
+			"name": "Run Extension (GNU C++17 sample)",
+			"type": "extensionHost",
+			"request": "launch",
+			"runtimeExecutable": "${execPath}",
+			"args": [
+				"--extensionDevelopmentPath=${workspaceFolder}",
+				"--extensionDevelopmentPath=${workspaceFolder}/.vscode-test/clangd-extensions/llvm-vs-code-extensions.vscode-clangd-0.6.0",
+				"--disable-extension=ms-vscode.cpptools",
+				"--skip-welcome",
+				"--skip-release-notes",
+				"${workspaceFolder}/src/test/testfiles/segment_tree/main.cpp"
+			],
+			"outFiles": ["${workspaceFolder}/out/**/*.js"],
+			"preLaunchTask": "debug:cpp-sample-extension",
 			"sourceMaps": true,
 		},
 		{

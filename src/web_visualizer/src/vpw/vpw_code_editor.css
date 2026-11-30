@@ -79,3 +79,20 @@
   padding-top: 0;
   padding-bottom: 0;
 }
+
+.vp-navigation-target {
+  background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 175, 45, 0.35));
+  outline: 1px solid var(--vscode-editor-findMatchBorder, #d7a42b);
+}
+.vp-navigation-target-line {
+  background: var(--vscode-editor-lineHighlightBackground, rgba(234, 175, 45, 0.12));
+}
+
+.vp-include-link {
+  cursor: pointer;
+}
+.vp-include-link:hover,
+.vp-include-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

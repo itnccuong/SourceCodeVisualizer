@@ -2,6 +2,7 @@
 import {VpLspExtenderCurlyBraces} from './lspextender_curlyBraces';
 import {VpLspExtenderPython} from './lspextenderpython';
 import {VpLspExtenderTypeScript} from './lspextendertypescript';
+import {VpLspExtenderCpp} from './lspextendercpp';
 import {VpLspExtenderProvider} from '../outlineproviderAPI/lspextenderprovider';
 import { VpOutlineProvider } from '../outlineproviderAPI/outlineprovider';
 import { VpOutlineProviderYaml } from './outlineprovideryaml';
@@ -23,8 +24,8 @@ export function activate(vscode: any) // Hi bitch, just want to test
     registerLspExtender (vscode, "Typescript", new VpLspExtenderTypeScript ("typescript"));
     registerLspExtender (vscode, "typescriptreact", new VpLspExtenderTypeScript ("typescriptreact"));
     registerLspExtender (vscode, "Dart",       new VpLspExtenderCurlyBraces ("dart"));
-    registerLspExtender (vscode, "Cpp",        new VpLspExtenderCurlyBraces ("cpp"));
-    registerLspExtender (vscode, "C",          new VpLspExtenderCurlyBraces ("c"));
+    registerLspExtender (vscode, "Cpp",        new VpLspExtenderCpp ("cpp"));
+    registerLspExtender (vscode, "C",          new VpLspExtenderCpp ("c"));
     registerLspExtender (vscode, "Php",        new VpLspExtenderCurlyBraces ("Php"));
     registerLspExtender (vscode, "Javascript", new VpLspExtenderTypeScript ("javascript"));
     registerLspExtender (vscode, "Java",       new VpLspExtenderCurlyBraces ("java"));

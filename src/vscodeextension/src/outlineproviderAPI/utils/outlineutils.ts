@@ -11,6 +11,8 @@ import type {DefinitionTarget, DefinitionTargetChooser, DefinitionOutlineResult}
 import { SymbolExtractionContext, TargetAdapterResolver, VpLspExtenderProvider } from '../lspextenderprovider';
 import { DocumentSymbolX } from './documentsymbolx';
 import {SavedRange, SymbolPathEntry, SourceReference, computeDocumentHash} from '../source_reference';
+import {VpLspExtenderCpp} from '../../outlineproviders/lspextendercpp';
+import {headerFileTargets, headerOperand} from '../../outlineproviders/cppincludes';
 
 export class OutlineUtils {
   private static readonly symbolParents = new WeakMap<vscode.DocumentSymbol, vscode.DocumentSymbol>();
@@ -19,6 +21,10 @@ export class OutlineUtils {
 
   private static isJsTs(language: string): boolean {
     return language === 'javascript' || language === 'typescript' || language === 'typescriptreact';
+  }
+
+  private static isCxx(language: string): boolean {
+    return language === 'c' || language === 'cpp';
   }
 
   // Keep provider identity/ancestry when syntax proves an exact declaration or RHS.
@@ -125,11 +131,23 @@ export class OutlineUtils {
 
 
 
-  public static getDocumentSymbols(uri: vscode.Uri)
+  public static async getDocumentSymbols(uri: vscode.Uri): Promise<vscode.DocumentSymbol[] | undefined>
   {
-    let documentSymbols = vscode.commands.executeCommand<vscode.DocumentSymbol[]> (
-                            "vscode.executeDocumentSymbolProvider", uri);
-    return documentSymbols;
+    const document = await vscode.workspace.openTextDocument(uri);
+    const sourceFirst = this.isCxx(document.languageId);
+    const version = document.version;
+    let symbols: vscode.DocumentSymbol[] | undefined;
+    try {
+      symbols = await vscode.commands.executeCommand<vscode.DocumentSymbol[]>(
+        'vscode.executeDocumentSymbolProvider', uri);
+    } catch (error) {
+      if (!sourceFirst) { throw error; }
+      symbols = [];
+    }
+    if (sourceFirst && document.version !== version) {
+      throw new Error('Document changed while resolving C/C++ symbols; retry visualization.');
+    }
+    return sourceFirst && !Array.isArray(symbols) ? [] : symbols;
   }
 
 
@@ -159,9 +177,21 @@ export class OutlineUtils {
 
   private static async _getFlatDocumentSymbols(uri: vscode.Uri)
   {
+    const document = await vscode.workspace.openTextDocument(uri);
+    const version = document.version;
+    const sourceFirst = this.isCxx(document.languageId);
     const symbols = await OutlineUtils.getDocumentSymbols(uri);
+    if (sourceFirst && document.version !== version) {
+      throw new Error('Document changed while resolving C/C++ symbols; retry visualization.');
+    }
     const flatSymbolList: vscode.DocumentSymbol[] = [];
+    const seen = new Set<vscode.DocumentSymbol>();
     const visit = (symbol: vscode.DocumentSymbol, parent?: vscode.DocumentSymbol) => {
+      if (sourceFirst && (!VpLspExtenderCpp.isValidSymbol(document, symbol) || seen.has(symbol)
+          || parent && (!parent.range.contains(symbol.range) || parent.range.isEqual(symbol.range)))) {
+        return;
+      }
+      seen.add(symbol);
       if (parent) {
         this.symbolParents.set(symbol, parent);
       } else {
@@ -263,7 +293,17 @@ export class OutlineUtils {
         return [this.documentSymbol2outlineSymbol(document, new DocumentSymbolX(direct, uri), provider)];
       }
     }
-    const targets = await this.vscode_executeDefinitionProvider(uri, position);
+    const originDocument = this.isCxx(provider.getLanguageStr())
+      ? await vscode.workspace.openTextDocument(uri) : undefined;
+    const originVersion = originDocument?.version;
+    const header = originDocument && headerOperand(originDocument, position);
+    let targets = await this.vscode_executeDefinitionProvider(uri, header?.start ?? position);
+    if (header && originDocument && !targets.length) {
+      targets = await headerFileTargets(originDocument, header);
+    }
+    if (originDocument && originDocument.version !== originVersion) {
+      throw new Error('Document changed while resolving C/C++ definitions; retry visualization.');
+    }
     if (targets.length === 0) { return []; }
     let target = targets[0];
     if (targets.length > 1) {
@@ -272,25 +312,65 @@ export class OutlineUtils {
       if (!selected) { return null; }
       target = selected;
     }
-    const origin = await vscode.workspace.openTextDocument(uri);
+    if (originDocument && originDocument.version !== originVersion) {
+      throw new Error('Document changed while resolving C/C++ definitions; retry visualization.');
+    }
+    const origin = originDocument ?? await vscode.workspace.openTextDocument(uri);
     const document = await vscode.workspace.openTextDocument(target.uri);
     let targetAdapter = provider;
     if (document.languageId !== origin.languageId) {
-      const resolved = this.isJsTs(origin.languageId) && this.isJsTs(document.languageId)
-        ? resolveTargetAdapter?.(document.languageId) : undefined;
+      const sameFamily = this.isJsTs(origin.languageId) && this.isJsTs(document.languageId)
+        || this.isCxx(origin.languageId) && this.isCxx(document.languageId);
+      const resolved = sameFamily ? resolveTargetAdapter?.(document.languageId) : undefined;
       if (!resolved) {
         throw new Error('The resolved target uses an unsupported language for this navigation: ' + document.languageId + '.');
       }
       targetAdapter = resolved;
     }
+    if (this.isCxx(document.languageId)
+        && (!VpLspExtenderCpp.isValidRange(document, target.range, true)
+          || !VpLspExtenderCpp.isValidRange(document, target.selectionRange, true)
+          || !target.range.contains(target.selectionRange))) {
+      throw new Error('The resolved definition target is outside the current document.');
+    }
     const root = target.selectionRange.isEmpty
       && target.selectionRange.start.line === 0 && target.selectionRange.start.character === 0;
-    if (root) { return [await this.provideDocumentOutline(targetAdapter, document)]; }
+    if (root || header) { return [await this.provideDocumentOutline(targetAdapter, document)]; }
+    if (this.isCxx(document.languageId)) {
+      const selection = target.selectionRange;
+      const macro = targetAdapter.getDefinitionSymbol?.(document, selection.start);
+      if (macro && (selection.isEmpty || macro.selectionRange.isEqual(selection))) {
+        return [this.documentSymbol2outlineSymbol(document, new DocumentSymbolX(macro, target.uri), targetAdapter)];
+      }
+    }
     const symbols = await this._getFlatDocumentSymbols(target.uri);
     const exactRange = symbols.find(symbol => symbol.range.isEqual(target.range));
     if (!exactRange && target.range.isEqual(target.selectionRange)
         && target.range.isEqual(utils.document_getRange(document))) {
       return [await this.provideDocumentOutline(targetAdapter, document)];
+    }
+    if (this.isCxx(document.languageId)) {
+      // A semantic target names an occurrence, not its nearest enclosing function.
+      // Unstructured targets such as omitted locals stay readable.
+      const selection = target.selectionRange;
+      const exact = symbols.filter(symbol => symbol.selectionRange.isEqual(selection));
+      const candidates = exact.length ? exact : symbols.filter(symbol =>
+        symbol.selectionRange.contains(selection) && selection.start.isBefore(symbol.selectionRange.end)
+          || selection.isEqual(target.range) && symbol.range.isEqual(selection));
+      if (candidates.length === 1) {
+        try {
+          const outline = this.documentSymbol2outlineSymbol(
+            document, new DocumentSymbolX(candidates[0], target.uri), targetAdapter);
+          outline.definitionPosition = selection.start;
+          return [outline];
+        } catch (error) {
+          if (!(error instanceof Error)
+              || !/^(Cannot determine declaration boundaries|Overlapping or out-of-bounds declaration ranges)/.test(error.message)) {
+            throw error;
+          }
+        }
+      }
+      return [this.provideSourceOutline(targetAdapter, document, selection.start, selection)];
     }
     let declaration = this.selectDocumentSymbol(document, symbols, target.selectionRange.start);
     const exactSelection = declaration && (this.isJsTs(targetAdapter.getLanguageStr())
@@ -333,6 +413,9 @@ export class OutlineUtils {
                                         preserveSourceGaps = false)
     : Outline.OutlineRange[]
   {
+    if (this.isCxx(provider.getLanguageStr())) {
+      return this.sourceParts(document, provider, range);
+    }
     const children = documentSymbolsInRange.slice().sort((a, b) =>
       a.range.start.compareTo(b.range.start) || a.range.end.compareTo(b.range.end));
     const included: vscode.DocumentSymbol[] = [];
@@ -369,7 +452,6 @@ export class OutlineUtils {
       included.push(child);
       rawCursor = child.range.end;
     }
-    // Validate raw provider ranges before extraction can expand a displayed declaration.
     const outlines = included.map(child =>
       this.documentSymbol2outlineSymbol(document, new DocumentSymbolX(child, document.uri), provider));
     outlines.sort((a, b) => a.totalRange!.start.compareTo(b.totalRange!.start)
@@ -417,17 +499,69 @@ export class OutlineUtils {
       documentHash: '',
       symbol: null
     };
-    this._attachCommentRanges(filesymbol, document, provider, utils.document_getRange(document));
-    let documentSymbols = await this.getDocumentSymbols (document.uri);
-    if (!documentSymbols) documentSymbols = [];
+    const range = utils.document_getRange(document);
+    this._attachCommentRanges(filesymbol, document, provider, range);
+    if (this.isCxx(provider.getLanguageStr())) {
+      filesymbol.parts = this.sourceParts(document, provider, range);
+      return filesymbol;
+    }
+    const documentSymbols = await this.getDocumentSymbols(document.uri) ?? [];
+    for (const root of documentSymbols) { this.symbolParents.delete(root); }
 
     filesymbol.parts = this._provideOutlineForRange (
                       document,
-                      utils.document_getRange (document),
+                      range,
                       documentSymbols,
                       provider, true);
 
     return filesymbol;
+  }
+
+  private static sourceParts(document: vscode.TextDocument, provider: VpLspExtenderProvider, range: vscode.Range): Outline.Text[] {
+    if (range.isEmpty) { return []; }
+    const text = new Outline.Text();
+    text.uri = document.uri.toString();
+    text.language = provider.getLanguageStr();
+    text.displayTextRange = range;
+    this._attachCommentRanges(text, document, provider, range);
+    return [text];
+  }
+
+  /** A confirmed provider target without safe structure still has exact source coordinates. */
+  public static provideSourceOutline(
+    provider: VpLspExtenderProvider,
+    document: vscode.TextDocument,
+    position: vscode.Position,
+    selection?: vscode.Range
+  ): Outline.Symbol {
+    if (!VpLspExtenderCpp.isValidRange(document, new vscode.Range(position, position), true)) {
+      throw new Error('The resolved source position is outside the document.');
+    }
+    const selected = selection && VpLspExtenderCpp.isValidRange(document, selection, true)
+      && selection.contains(position) ? selection : new vscode.Range(position, position);
+    const fullRange = utils.document_getRange(document);
+    const outline = new Outline.Symbol();
+    outline.uri = document.uri.toString();
+    outline.language = provider.getLanguageStr();
+    outline.kind = utils.vscodeSymbolKind2String(vscode.SymbolKind.File);
+    outline.totalRange = fullRange;
+    outline.displayTextRange = selected.isEmpty ? document.lineAt(position.line).range : selected;
+    outline.definitionPosition = position;
+    outline.isCallable = false;
+    this._attachCommentRanges(outline, document, provider, outline.displayTextRange);
+    outline.parts = this.sourceParts(document, provider, fullRange);
+    const savedRange = (range: vscode.Range): SavedRange => [
+      {line: range.start.line, character: range.start.character},
+      {line: range.end.line, character: range.end.character}
+    ];
+    outline.sourceReference = {
+      type: 'symbol', uri: outline.uri, language: outline.language, documentHash: '',
+      symbol: {
+        name: '<source>', kind: vscode.SymbolKind.File, path: null,
+        selection: savedRange(selected), declaration: savedRange(fullRange)
+      }
+    };
+    return outline;
   }
 
 
@@ -474,6 +608,14 @@ export class OutlineUtils {
     position: vscode.Position)
   : Promise <Outline.OutlineRange[]>
   {
+    if (this.isCxx(provider.getLanguageStr())) {
+      const flat = await this._getFlatDocumentSymbols(document.uri);
+      const current = this.selectDocumentSymbol(document, flat, position);
+      const parent = current && this.symbolParents.get(current);
+      return parent
+        ? [this.documentSymbol2outlineSymbol(document, new DocumentSymbolX(parent, document.uri), provider)]
+        : [await this.provideDocumentOutline(provider, document)];
+    }
     let symbols = await this.getDocumentSymbols (document.uri);
 
     // no symbols? return whole file, because then it must be
@@ -514,11 +656,22 @@ export class OutlineUtils {
     symbol.kind = utils.vscodeSymbolKind2String (docSymbol.kind);
     symbol.uri = uri.toString ();
 
-    for (const child of docSymbol.children) { this.symbolParents.set(child, docSymbol); }
+    const sourceFirst = this.isCxx(provider.getLanguageStr());
     const information = provider.getLanguageSpecificSymbolInformation(
       document, docSymbol, this._getSymbolExtractionContext(docSymbol));
     const children = information.children ?? docSymbol.children;
-    for (const child of children) { this.symbolParents.set(child, docSymbol); }
+    for (const child of docSymbol.children) {
+      if (!sourceFirst || VpLspExtenderCpp.isValidSymbol(document, child)
+          && docSymbol.range.contains(child.range) && !docSymbol.range.isEqual(child.range)) {
+        this.symbolParents.set(child, docSymbol);
+      }
+    }
+    for (const child of children) {
+      if (!sourceFirst || VpLspExtenderCpp.isValidSymbol(document, child)
+          && docSymbol.range.contains(child.range) && !docSymbol.range.isEqual(child.range)) {
+        this.symbolParents.set(child, docSymbol);
+      }
+    }
     symbol.totalRange = information.rangeDeclaration ?? docSymbol.range;
     symbol.displayTextRange = information.rangeHead;
     symbol.attributes = information.attributes;
@@ -609,7 +762,29 @@ export class OutlineUtils {
 
     const currentHash = computeDocumentHash(document.getText());
     const hashUnchanged = (currentHash === reference.documentHash);
+    if (hashUnchanged && this.isCxx(provider.getLanguageStr()) && symRef.path === null
+        && symRef.name === '<source>' && symRef.kind === vscode.SymbolKind.File) {
+      const selection = new vscode.Range(
+        symRef.selection[0].line, symRef.selection[0].character,
+        symRef.selection[1].line, symRef.selection[1].character);
+      const declaration = new vscode.Range(
+        symRef.declaration[0].line, symRef.declaration[0].character,
+        symRef.declaration[1].line, symRef.declaration[1].character);
+      if (VpLspExtenderCpp.isValidRange(document, selection, true)
+          && declaration.isEqual(utils.document_getRange(document))) {
+        const macro = provider.getDefinitionSymbol?.(document, selection.start);
+        if (macro && (selection.isEmpty || macro.selectionRange.isEqual(selection))) {
+          return this.documentSymbol2outlineSymbol(document, new DocumentSymbolX(macro, document.uri), provider);
+        }
+        return this.provideSourceOutline(provider, document, selection.start, selection);
+      }
+      throw new Error(`Declaration "${symRef.name}" could not be resolved at saved coordinates`);
+    }
+    const version = document.version;
     const flatSymbols = await this._getFlatDocumentSymbols(document.uri);
+    if (this.isCxx(provider.getLanguageStr()) && document.version !== version) {
+      throw new Error('Document changed while resolving C/C++ symbols; retry visualization.');
+    }
 
     const matchesAncestry = (sym: vscode.DocumentSymbol, targetPath: SymbolPathEntry[] | null): boolean => {
       if (!targetPath) return false;
@@ -653,7 +828,11 @@ export class OutlineUtils {
         const pos = new vscode.Position(symRef.selection[0].line, symRef.selection[0].character);
         const enclosing = flatSymbols.filter(s => s.range.contains(pos));
         const syntaxSym = provider.getDefinitionSymbol(document, pos, { ancestors: enclosing });
-        if (syntaxSym && syntaxSym.name === symRef.name && syntaxSym.kind === symRef.kind) {
+        if (syntaxSym && syntaxSym.name === symRef.name && syntaxSym.kind === symRef.kind
+            && syntaxSym.selectionRange.start.line === symRef.selection[0].line
+            && syntaxSym.selectionRange.start.character === symRef.selection[0].character
+            && syntaxSym.selectionRange.end.line === symRef.selection[1].line
+            && syntaxSym.selectionRange.end.character === symRef.selection[1].character) {
           const outline = this.documentSymbol2outlineSymbol(document, new DocumentSymbolX(syntaxSym, document.uri), provider);
           const decl = outline.totalRange ?? syntaxSym.range;
           if (
@@ -664,6 +843,20 @@ export class OutlineUtils {
           ) {
             return outline;
           }
+        }
+      }
+
+      if (this.isCxx(provider.getLanguageStr())) {
+        const selection = new vscode.Range(
+          symRef.selection[0].line, symRef.selection[0].character,
+          symRef.selection[1].line, symRef.selection[1].character);
+        const declaration = new vscode.Range(
+          symRef.declaration[0].line, symRef.declaration[0].character,
+          symRef.declaration[1].line, symRef.declaration[1].character);
+        if (VpLspExtenderCpp.isValidRange(document, selection, true)
+            && VpLspExtenderCpp.isValidRange(document, declaration)
+            && declaration.contains(selection)) {
+          return this.provideSourceOutline(provider, document, selection.start, selection);
         }
       }
 
