@@ -1134,20 +1134,20 @@ The following original files accompany the runtime packages in this VSIX.
 They are preserved verbatim, including TypeScript third-party notices.
 
 @lezer/common@1.5.5 (MIT)
-  node_modules/@lezer/common/LICENSE
+  ../../../../../../Caches/SourceCodeVisualizer/c-family-deps.CsrgPM/node_modules/@lezer/common/LICENSE
 
 @lezer/highlight@1.2.5 (MIT)
-  node_modules/@lezer/highlight/LICENSE
+  ../../../../../../Caches/SourceCodeVisualizer/c-family-deps.CsrgPM/node_modules/@lezer/highlight/LICENSE
 
 @lezer/lr@1.4.12 (MIT)
-  node_modules/@lezer/lr/LICENSE
+  ../../../../../../Caches/SourceCodeVisualizer/c-family-deps.CsrgPM/node_modules/@lezer/lr/LICENSE
 
 @lezer/python@1.1.19 (MIT)
-  node_modules/@lezer/python/LICENSE
+  ../../../../../../Caches/SourceCodeVisualizer/c-family-deps.CsrgPM/node_modules/@lezer/python/LICENSE
 
 typescript@6.0.3 (Apache-2.0)
-  node_modules/typescript-parser/LICENSE.txt
-  node_modules/typescript-parser/ThirdPartyNoticeText.txt
+  ../../../../../../Caches/SourceCodeVisualizer/c-family-deps.CsrgPM/node_modules/typescript-parser/LICENSE.txt
+  ../../../../../../Caches/SourceCodeVisualizer/c-family-deps.CsrgPM/node_modules/typescript-parser/ThirdPartyNoticeText.txt
 
 yaml@1.10.3 (ISC)
-  node_modules/yaml/LICENSE
+  ../../../../../../Caches/SourceCodeVisualizer/c-family-deps.CsrgPM/node_modules/yaml/LICENSE

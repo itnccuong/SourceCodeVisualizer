@@ -82,6 +82,7 @@ fs.writeFileSync(path.join(releaseDir, 'version'), manifest.version + '\n');
 const archive = path.join(sourceDir, `source-code-visualizer-${manifest.version}.tar.gz`);
 const excludes = ['*/node_modules', '*/out', '*/release', '*/__pycache__', '*.pyc',
   '*/.vscode-test', '*/.DS_Store', 'src/vscodeextension/source',
+  '*/segment_tree/compile_commands.json', '*/segment_tree/main.o',
   'src/vscodeextension/media/web_visualizer.js', 'src/vscodeextension/media/web_visualizer.css',
   'src/vscodeextension/media/web_visualizer_version', 'src/vscodeextension/media/LICENSE'];
 execFileSync('tar', [...excludes.map(pattern => `--exclude=${pattern}`),

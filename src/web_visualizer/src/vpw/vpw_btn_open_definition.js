@@ -23,7 +23,7 @@ const BtnOpenDefinition = ( function(outlineEntity,
     self.classList.add ("btnOpenDefinition");
     self.vp_getParentGroup = parentGroup;
     self.vp_getParentWindow = parentWindow;
-    self.title = "Open defintion";
+    self.title = "Open declaration";
     self.vp_model = outlineEntity;
     // Needed because vscode webview places the arrow
     //  strangely in the bottom. Therefore browser preview
@@ -53,8 +53,11 @@ const BtnOpenDefinition = ( function(outlineEntity,
   });
 
   // onParentWindowClose
-  parentWindow.addEventListener ("vp_beforeDelete", function(e){
-    self._vp_onDestroy ();
+  const onParentWindowClose = () => self._vp_onDestroy();
+  parentWindow.addEventListener("vp_beforeDelete", onParentWindowClose);
+  self.addEventListener("vp_beforeDelete", () => {
+    parentWindow.removeEventListener("vp_beforeDelete", onParentWindowClose);
+    self._vp_onDestroy();
   });
 
   self.addEventListener ("connection_created", function(e){

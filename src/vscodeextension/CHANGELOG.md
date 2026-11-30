@@ -3,6 +3,9 @@
 ## [v1.0.0]
 
 - Support modern JavaScript and TypeScript declarations and cross-family definition navigation with the bundled TypeScript 6.0.3 parser. Requires VS Code 1.146+; TSX remains experimental.
+- Display C and C++ declarations directly from the editor buffer rather than guessing where a body starts. Source remains readable when clangd cannot resolve a declaration or an inactive branch.
+- Keep declarations inline in C/C++ source. Follow references directly from the code instead of opening gray declaration rows. Locals and recursive calls can navigate within the same window.
+- Open literal C/C++ include paths directly from the canvas, including project headers the language provider cannot resolve.
 
 ## [v0.2.5]
 

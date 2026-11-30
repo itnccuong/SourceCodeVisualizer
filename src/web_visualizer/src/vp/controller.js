@@ -185,6 +185,17 @@ class Controller
     for (let i=0; i<outlineEntities.length; ++i)
     {
       let outlineEntity = outlineEntities[i];
+      const anchor = requestInfo.sourceAnchor;
+      if (anchor && (outlineEntity.language === "c" || outlineEntity.language === "cpp"))
+      {
+        const owner = requestee?.closest(".Window_OuterFrame")?.viewEntity?.vp_model;
+        const sameNode = OutlineEntityFunctions.equals(owner, outlineEntity);
+        if (OutlineEntityFunctions.isRawSource(outlineEntity) || sameNode)
+        {
+          if (SourceNavigation.selectBodyTarget(anchor.surface, outlineEntity)
+              || OutlineEntityFunctions.isSameOccurrence(outlineEntity, anchor)) continue;
+        }
+      }
       let managedWindow = self._window_focusFromOutlineEntity (outlineEntity);
       const created = !managedWindow;
 
@@ -197,6 +208,10 @@ class Controller
       }
       else
       {
+        if ((outlineEntity.language === "c" || outlineEntity.language === "cpp")
+            && managedWindow.viewEntity?.vp_model?.sourceReference?.documentHash
+              !== outlineEntity.sourceReference?.documentHash)
+          managedWindow.vp_refreshOutline(outlineEntity);
         if (isRoot && managedWindow.vp_canvasNodeId && self._graph)
           self._graph.promoteToRoot(managedWindow.vp_canvasNodeId);
       }
@@ -205,6 +220,7 @@ class Controller
       if (RequestInformation.CALLEE == requestInfo.requestDirection && requestee)
         self._connection_createIfNotExisting (requestee, managedWindow, requestInfo.sourceAnchor);
 
+      managedWindow.vp_revealSourceTarget?.();
       // Start presentation only after attached sizing, final placement and wiring.
       if (created) managedWindow.vp_animateEntrance();
 
@@ -458,18 +474,17 @@ class Controller
    *                   requested entity already exists
    **/
   outline_request(uri, outlineEntity, requestee){
-    // TODO: performance: <obsolete, but keep for reasoning reasons>
-    // Currently we only check if the entity is already shown; if so, focus it.
-    //  Otherwise we request it from "the server" (vscode)
-    // However, maybe the outline is already here on the client side (webview) and it's just
-    //  not shown (like when a function definition is already within the
-    //  class definition outline data.
-    // REJECTED:
-    //  1. func defintion should not be inside class outline (this might only be the case
-    //                                                        in the prototype)
-    //  2. If the class gets closed and the object destroyed, but not the function definition,
-    //     things get nasty
-
+    // C-family rows already have an exact source identity. Opening a header row
+    // must not ask clangd to replace it with an implementation in another file.
+    if ((outlineEntity.language === "c" || outlineEntity.language === "cpp")
+        && outlineEntity.sourceReference)
+    {
+      const requestInformation = new RequestInformation();
+      requestInformation.requestee = requestee;
+      this._outlineEntity_request("outline_requestByReference",
+        outlineEntity.sourceReference, requestInformation);
+      return true;
+    }
 
     // If requested entity is already on screen: focus and draw line
     if (this._outlineEntity_tryFocusAndConnect (outlineEntity, requestee))
@@ -507,6 +522,8 @@ class Controller
       uri: uri,
       cursorStart: cursorStart,
       cursorEnd: cursorEnd,
+      sourceHash: requestee?.closest(".Window_OuterFrame")
+        ?.viewEntity?.vp_model?.sourceReference?.documentHash,
     }
 
     let requestInformation = new RequestInformation();

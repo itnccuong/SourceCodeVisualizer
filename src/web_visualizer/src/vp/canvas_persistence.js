@@ -24,6 +24,55 @@ class CanvasPersistence
     };
   }
 
+  static describeOrigin(conn)
+  {
+    if (conn._vp_savedOrigin) return conn._vp_savedOrigin;
+    if (conn._vp_sourceAnchor)
+    {
+      const origin = SourceNavigation.describe(conn._vp_sourceAnchor);
+      if (!origin) throw new Error("Saved source location is unavailable");
+      return origin;
+    }
+    if (conn._vp_domSource?.classList?.contains("btnOpenDefinition"))
+    {
+      const btn = conn._vp_domSource;
+      const model = btn.vp_model;
+      const owner = btn.vp_getParentWindow || btn.closest(".Window_OuterFrame");
+      return {
+        kind: "declaration",
+        uri: model?.uri || owner?.viewEntity?.vp_model?.uri || "",
+        documentHash: owner?.viewEntity?.vp_model?.sourceReference?.documentHash || "",
+        range: SourceNavigation._copyRange(model?.displayTextRange || model?.totalRange)
+      };
+    }
+    return {kind: "frame"};
+  }
+
+  static resolveOrigin(frame, origin)
+  {
+    if (origin.kind === "source")
+    {
+      const restored = SourceNavigation.restore(frame, origin);
+      if (restored?.status === "exact" && restored.anchor)
+        return {sourceElement: restored.anchor.surface, sourceAnchor: restored.anchor, fallbackReason: null};
+      return {sourceElement: frame, sourceAnchor: null,
+        fallbackReason: restored?.status === "changed" ? "Saved source location changed" : "Source unavailable"};
+    }
+    if (origin.kind === "declaration")
+    {
+      const hashMatches = frame.viewEntity?.vp_model?.sourceReference?.documentHash === origin.documentHash;
+      const buttons = hashMatches ? Array.from(frame.querySelectorAll(".btnOpenDefinition"))
+        .filter(button => OutlineEntityFunctions.rangesEqual(
+          SourceNavigation._copyRange(button.vp_model?.displayTextRange || button.vp_model?.totalRange),
+          origin.range)) : [];
+      if (buttons.length === 1)
+        return {sourceElement: buttons[0], sourceAnchor: null, fallbackReason: null};
+      return {sourceElement: frame, sourceAnchor: null,
+        fallbackReason: hashMatches ? "Source unavailable" : "Saved source location changed"};
+    }
+    return {sourceElement: frame, sourceAnchor: null, fallbackReason: null};
+  }
+
   static serialize(graph, camera)
   {
     const viewport = camera.getState();
@@ -126,34 +175,7 @@ class CanvasPersistence
         };
       }
 
-      let origin;
-      if (conn._vp_savedOrigin)
-      {
-        origin = conn._vp_savedOrigin;
-      }
-      else if (conn._vp_sourceAnchor)
-      {
-        origin = SourceNavigation.describe(conn._vp_sourceAnchor);
-        if (!origin) throw new Error("Saved source location is unavailable");
-      }
-      else if (conn._vp_domSource?.classList?.contains("btnOpenDefinition"))
-      {
-        const btn = conn._vp_domSource;
-        const outlineEntity = btn.vp_model;
-        const ownerWindow = btn.vp_getParentWindow || btn.closest(".Window_OuterFrame");
-        const docHash = ownerWindow?.viewEntity?.vp_model?.sourceReference?.documentHash || "";
-        const r = SourceNavigation._copyRange(outlineEntity?.displayTextRange || outlineEntity?.totalRange);
-        origin = {
-          kind: 'declaration',
-          uri: outlineEntity?.uri || ownerWindow?.viewEntity?.vp_model?.uri || "",
-          documentHash: docHash,
-          range: r
-        };
-      }
-      else
-      {
-        origin = { kind: 'frame' };
-      }
+      const origin = this.describeOrigin(conn);
 
       edges.push({
         id,
@@ -241,56 +263,7 @@ class CanvasPersistence
       const targetNode = edgeData.targetId ? graph.nodes.get(edgeData.targetId) : null;
       if (!sourceNode || !sourceNode.window) continue;
 
-      let sourceElement = sourceNode.window;
-      let sourceAnchor = null;
-      let fallbackReason = null;
-
-      if (edgeData.origin.kind === 'declaration')
-      {
-        const matchingButtons = [];
-        const buttons = sourceNode.window.querySelectorAll(".btnOpenDefinition");
-        const origRange = edgeData.origin.range;
-        const currentHash = sourceNode.window.viewEntity?.vp_model?.sourceReference?.documentHash;
-        const hashMatches = (currentHash === edgeData.origin.documentHash);
-
-        if (hashMatches)
-        {
-          for (const btn of buttons)
-          {
-            const btnRange = SourceNavigation._copyRange(btn.vp_model?.displayTextRange || btn.vp_model?.totalRange);
-            if (btnRange && origRange && btnRange[0].line === origRange[0].line && btnRange[0].character === origRange[0].character
-                && btnRange[1].line === origRange[1].line && btnRange[1].character === origRange[1].character)
-            {
-              matchingButtons.push(btn);
-            }
-          }
-        }
-
-        const foundBtn = matchingButtons.length === 1 ? matchingButtons[0] : null;
-        if (foundBtn)
-        {
-          sourceElement = foundBtn;
-        }
-        else
-        {
-          sourceElement = sourceNode.window;
-          fallbackReason = hashMatches ? "Source unavailable" : "Saved source location changed";
-        }
-      }
-      else if (edgeData.origin.kind === 'source')
-      {
-        const restored = SourceNavigation.restore(sourceNode.window, edgeData.origin);
-        if (restored && restored.status === 'exact' && restored.anchor)
-        {
-          sourceElement = restored.anchor.surface;
-          sourceAnchor = restored.anchor;
-        }
-        else
-        {
-          sourceElement = sourceNode.window;
-          fallbackReason = restored?.status === 'changed' ? "Saved source location changed" : "Source unavailable";
-        }
-      }
+      const {sourceElement, sourceAnchor, fallbackReason} = this.resolveOrigin(sourceNode.window, edgeData.origin);
 
       // Start undocked: constructing against the target starts a 500ms animation
       // which otherwise keeps overwriting the immediate saved docking position.

@@ -1,0 +1,9 @@
+# Clangd source-first C/C++ canvas
+
+Goal: open any readable C/C++ TextDocument, including unsaved or inactive code. Use the current text for display and the existing VS Code clangd provider, with the project's compilation database when available, for structure and navigation. Do not bundle another parser or indexer.
+
+Replace only the C/C++ brace adapter. Render reliable declarations whole; preserve original source gaps and leave ambiguous, overlapping, malformed or absent children inline. Retain valid siblings. Without a working provider, show selectable file source. Show in code must map back to the document.
+
+Follow provider targets by exact URI and position. A confirmed but unstructured target opens as source highlighted at that position. No target means Definition not found, not a parent/file link. Suppress same-occurrence edges, not recursive calls. Maintain chooser semantics.
+
+Validation: use Debug Extension and an isolated packaged profile with clangd as the sole C-family provider. Enumerate real CPython .c/.h files and report revision, configuration, structured/raw counts, render failures and source loss. Exercise Py_SetRecursionLimit, PyContext_Copy, _ts, Py_GIL_DISABLED, py_get_system_clock, _Py_RemoteDebug_ValidatePyRuntimeCookie, on_startup_hook, readline_read_history_file_impl (filename_bytes and PyObject), and _PyTime_calc_yday (days_before_month and st). Distinguish inactive Windows code from configured navigation. Test configured multi-file C++ overloads, templates, braced constructor initializers, lambdas and header navigation. Inspect canvas file → function → local, Show in code, unresolved references, F12 parity and unsaved edits. Zero lost source or render failures; known active targets must reach the exact identifier. Report limitations separately; no large JSON artifact.

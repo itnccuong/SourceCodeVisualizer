@@ -7,6 +7,16 @@ node_modules
 __pycache__
 .vscode
 
+# Share only the extension launch and build tasks, not personal VS Code settings.
+!/.vscode/
+/.vscode/*
+!/.vscode/launch.json
+!/.vscode/tasks.json
+!/src/vscodeextension/.vscode/
+/src/vscodeextension/.vscode/*
+!/src/vscodeextension/.vscode/launch.json
+!/src/vscodeextension/.vscode/tasks.json
+
 # Generated visualizer assets copied into the extension by the build
 /src/vscodeextension/media/web_visualizer.js
 /src/vscodeextension/media/web_visualizer.css
@@ -14,3 +24,7 @@ __pycache__
 
 # Corresponding source archive generated when packaging
 /src/vscodeextension/source/
+
+# Machine-local GNU C++17 sample configuration and build output
+/src/vscodeextension/src/test/testfiles/segment_tree/compile_commands.json
+/src/vscodeextension/src/test/testfiles/segment_tree/main.o

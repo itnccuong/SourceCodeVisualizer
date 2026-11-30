@@ -775,6 +775,234 @@ window.onload = function() {
     }
   });
 
+  test("C-family rows reopen exact source references without a semantic lookup or stale local reuse", () => {
+    const reference = {type: "symbol", uri: "file:///api.h", language: "c",
+      documentHash: "a".repeat(64), symbol: {name: "add", kind: 11, path: [{name: "add", kind: 11}],
+        selection: [{line: 0, character: 4}, {line: 0, character: 7}],
+        declaration: [{line: 0, character: 0}, {line: 0, character: 22}]}};
+    const requests = [];
+    const controller = {
+      _outlineEntity_tryFocusAndConnect: () => assert(false, "C rows must refresh from the current document"),
+      _outlineEntity_request: (...args) => requests.push(args)
+    };
+    const requestee = {};
+    assert(Controller.prototype.outline_request.call(controller, reference.uri,
+      {language: "c", sourceReference: reference}, requestee), "Row opening sends a request");
+    assert(requests.length === 1 && requests[0][0] === "outline_requestByReference",
+      "Row opening uses the source-reference route");
+    assert(requests[0][1] === reference && requests[0][2].requestee === requestee,
+      "The original selected declaration and its source button survive the request");
+  });
+
+  test("C-family raw target identity includes exact occurrence and document contents", () => {
+    const model = (line, hash = "a") => ({
+      CLASS_TYPE: "Symbol", language: "c", uri: "file:///raw.c",
+      totalRange: [{line: 0, character: 0}, {line: 10, character: 0}],
+      sourceReference: {documentHash: hash.repeat(64), symbol: {name: "<source>", kind: 0, path: null,
+        selection: [{line, character: 4}, {line, character: 9}]}}
+    });
+    assert(OutlineEntityFunctions.equals(model(2), model(2)), "Unchanged repeated targets reuse their node");
+    assert(!OutlineEntityFunctions.equals(model(2), model(4)), "Distinct raw targets in one file do not collapse");
+    assert(!OutlineEntityFunctions.equals(model(2), model(2, "b")), "Edited pathless targets do not reuse old source");
+    const target = model(2);
+    assert(OutlineEntityFunctions.isSameOccurrence(target, {uri: target.uri, range: target.sourceReference.symbol.selection}),
+      "The exact same occurrence suppresses a pointless edge");
+    assert(!OutlineEntityFunctions.isSameOccurrence(target,
+      {uri: target.uri, range: [{line: 7, character: 4}, {line: 7, character: 9}]}),
+      "A recursive call at another occurrence still creates an edge");
+    assert(!OutlineEntityFunctions.isSameOccurrence(target, null), "Editor-root exploration is not suppressed");
+  });
+
+  test("Confirmed raw targets highlight the exact source without changing navigation offsets", () => {
+    const uri = "file:///raw.c";
+    const selection = [{line: 1, character: 4}, {line: 1, character: 10}];
+    const entire = [{line: 0, character: 0}, {line: 2, character: 0}];
+    const frame = new VpwOutlineWindow({vp_model: {
+      CLASS_TYPE: "Symbol", language: "c", uri, kind: "source", displayText: "hidden",
+      displayTextRange: selection, totalRange: entire, attributes: [],
+      sourceReference: {type: "symbol", uri, language: "c", documentHash: "a".repeat(64),
+        symbol: {name: "<source>", kind: 0, path: null, selection, declaration: entire}},
+      parts: [{CLASS_TYPE: "Text", language: "c", uri, displayText: "#if 0\nint hidden;\n",
+        displayTextRange: entire}]
+    }});
+    document.body.appendChild(frame);
+    try {
+      assert(frame.querySelector(".vp-navigation-target")?.textContent === "hidden",
+        "The provider-selected inactive identifier is visibly highlighted");
+      const editor = frame.querySelector(".VpwCodeEditor");
+      assert(!SourceNavigation.isDiverged(editor), "Highlight spans retain exact source mapping");
+    } finally {
+      frame.vp_delete();
+    }
+  });
+
+  test("C-family literal includes use one source-backed request per click or double-click", () => {
+    const world = new VpwWorld();
+    document.body.appendChild(world);
+    const requests = [];
+    world.vp_outline_openSymbolAt = (...args) => requests.push(args);
+    const headers = ["pycore_bytesobject.h", "pycore_critical_section.h", "pycore_object.h",
+      "pycore_pyatomic_ft_wrappers.h", "pycore_pystate.h", "pycore_weakref.h"];
+    const source = headers.map(header => `#include "${header}"`).join("\r\n")
+      + '\r\n#include <internal/detail-v2/header.hpp>\r\nint ordinary;\r\n';
+    const uri = "file:///Modules/_io/bytesio.c";
+    const frame = new VpwOutlineWindow({vp_model: {
+      CLASS_TYPE: "File", language: "c", uri, displayText: "bytesio.c",
+      parts: [{CLASS_TYPE: "Text", language: "c", uri, displayText: source,
+        displayTextRange: [{line: 12, character: 0}, {line: 20, character: 0}], commentRanges: []}]
+    }});
+    world.vp_widget_add(frame);
+    const editor = frame.querySelector(".VpwCodeEditor");
+    const selection = window.getSelection();
+    const select = (element, collapse = false) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      if (collapse) range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    };
+    const mouse = (element, type, detail = 1, options = {}) =>
+      element.dispatchEvent(new MouseEvent(type, {
+        bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20, detail, ...options
+      }));
+    const click = (element, detail = 1, options = {}) => {
+      mouse(element, "mousedown", detail, options);
+      mouse(element, "mouseup", detail, options);
+      mouse(element, "click", detail, options);
+    };
+    try {
+      const links = Array.from(editor.querySelectorAll(".vp-include-link"));
+      assert(links.length === 7 && links[6].textContent === "<internal/detail-v2/header.hpp>",
+        "Every quoted and angle header, including punctuation and delimiters, is a dedicated link");
+      for (let index = 0; index < headers.length; ++index) {
+        select(links[index], true);
+        click(links[index].firstChild);
+        const request = requests[index];
+        assert(requests.length === index + 1 && request[0] === uri && request[3] === editor,
+          "Single click uses the existing source-surface navigation route exactly once");
+        assert(request[1].line === 12 + index && request[1].character === 10
+          && request[2].character === 10 + headers[index].length,
+          "The entire literal header content maps to its original source coordinates");
+        assert(source.slice(...request[4].offsets) === headers[index],
+          "Connection anchors retain original CRLF source offsets");
+      }
+      const link = links[6];
+      select(link, true);
+      click(link, 1);
+      select(link);
+      click(link, 2);
+      mouse(link, "dblclick", 2);
+      assert(requests.length === 7, "The second click and dblclick do not duplicate a single-click request");
+      mouse(link, "dblclick", 2);
+      assert(requests.length === 8, "Standalone double-click still navigates the complete literal operand");
+
+      select(link, true);
+      mouse(link, "mousedown");
+      document.dispatchEvent(new MouseEvent("mousemove", {clientX: 40, clientY: 20}));
+      mouse(link, "mouseup");
+      mouse(link, "click");
+      assert(requests.length === 8, "Dragging header text does not navigate");
+      click(link, 1, {shiftKey: true});
+      assert(requests.length === 8, "Shift-selection does not activate a header");
+      select(link);
+      click(link);
+      assert(requests.length === 8, "A noncollapsed native text selection is not consumed as a link click");
+
+      const punctuation = link.querySelector(".hljs-string")?.firstChild || link.firstChild;
+      const caret = document.createRange();
+      caret.setStart(punctuation, punctuation.data.indexOf("/") + 1);
+      caret.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(caret);
+      document.activeElement?.blur();
+      assert(Controller.prototype.onKeyDown_openDeclaration.call({}), "F12 uses the existing source-selection handler");
+      assert(requests.length === 9 && requests[8][1].character === 10
+        && requests[8][2].character === 39,
+        "A caret on header path punctuation navigates the whole header");
+      link.focus();
+      selection.removeAllRanges();
+      assert(Controller.prototype.onKeyDown_openDeclaration.call({}) && requests.length === 10,
+        "A keyboard-focused include link supports F12 without a native selection");
+
+      const ordinary = editor.children[7];
+      select(ordinary, true);
+      click(ordinary);
+      assert(requests.length === 10, "Ordinary C tokens keep their existing single-click selection behavior");
+      assert(!SourceNavigation.isDiverged(editor), "Link decorations preserve immutable source mapping");
+    } finally {
+      selection.removeAllRanges();
+      world.vp_delete();
+    }
+  });
+
+  test("Include links exclude comments, strings, macro operands and other languages", () => {
+    const source = '/*\n#include "comment.h"\n*/\n'
+      + 'const char *raw = R"tag(\n#include "raw-string.h"\n)tag";\n'
+      + '#define CONTINUED \\\n#include "replacement.h"\n'
+      + '#include HEADER_NAME\n#include "real/detail.h" // keep comment\n';
+    for (const language of ["cpp", "javascript"]) {
+      const frame = new VgfWindowTitled();
+      document.body.appendChild(frame);
+      const editor = new VpwCodeEditor({
+        CLASS_TYPE: "Text", language, uri: `file:///include.${language}`,
+        displayText: source, displayTextRange: [{line: 0, character: 0}, {line: 10, character: 0}],
+        commentRanges: [{range: [{line: 0, character: 0}, {line: 2, character: 2}], kind: "comment"},
+          {range: [{line: 9, character: 25}, {line: 9, character: 40}], kind: "comment"}]
+      }, source, frame);
+      frame.vp_window_clientarea.appendChild(editor);
+      try {
+        const links = editor.querySelectorAll(".vp-include-link");
+        assert(links.length === (language === "cpp" ? 1 : 0),
+          "Only actual literal C-family directives become links");
+        editor.vp_setCommentsVisible(false);
+        assert(!SourceNavigation.isDiverged(editor), "Hiding comments does not renumber linked source");
+        editor.vp_setCommentsVisible(true);
+        assert(editor.querySelectorAll(".vp-include-link").length === links.length,
+          "Comment toggles do not duplicate or replace include links");
+      } finally {
+        frame.vp_delete();
+      }
+    }
+  });
+
+  test("Refreshing edited C-family source preserves frames and edges but invalidates shifted source anchors", () => {
+    const world = new VpwWorld();
+    const graph = new CanvasGraph(world, null);
+    world.vp_graph = graph;
+    document.body.appendChild(world);
+    const uri = "file:///refresh.c";
+    const selection = [{line: 0, character: 4}, {line: 0, character: 8}];
+    const model = (name, hash) => ({
+      CLASS_TYPE: "File", language: "c", uri, displayText: "refresh.c",
+      sourceReference: {type: "file", uri, language: "c", documentHash: hash.repeat(64), symbol: null},
+      parts: [{CLASS_TYPE: "Symbol", language: "c", uri, kind: "function", displayText: name,
+        displayTextRange: selection, totalRange: [{line: 0, character: 0}, {line: 0, character: 24}],
+        attributes: [], parts: []}]
+    });
+    const frame = new VpwOutlineWindow({vp_model: model("work", "a")});
+    const target = new VgfWindowTitled();
+    world.vp_widget_add(frame);
+    world.vp_widget_add(target);
+    graph.addNode(frame, true, "source");
+    graph.addNode(target, false, "target");
+    frame.vp_setXY(70, 90);
+    const connection = new VpwEntityConnection(frame.querySelector(".btnOpenDefinition"), world);
+    connection.vp_dock(target, {animate: false});
+    graph.addEdge(connection, "source", "target", "edge");
+    try {
+      frame.vp_refreshOutline(model("fresh", "b"));
+      assert(frame.offsetLeft === 70 && frame.offsetTop === 90, "The existing source frame keeps its layout");
+      assert(frame.querySelector(".Window_Clientarea_OpenDeclarationBlock td").textContent === "fresh",
+        "The body reflects the current document");
+      assert(graph.edges.get("edge")?.connection === connection && graph.edges.get("edge")?.targetId === "target",
+        "The existing graph edge and target dock survive refresh");
+      assert(connection._vp_domSource === frame && connection.title === "Saved source location changed",
+        "Old coordinates fall back to the frame instead of silently binding to shifted source");
+    } finally {
+      world.vp_delete();
+    }
+  });
+
   log("\nSummary: " + window.__testResults.passed + " passed, " + window.__testResults.failed + " failed.");
 };
 </script>

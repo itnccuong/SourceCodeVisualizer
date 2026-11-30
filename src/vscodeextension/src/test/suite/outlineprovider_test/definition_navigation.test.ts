@@ -8,6 +8,9 @@ import {OutlineUtils} from '../../../outlineproviderAPI/utils/outlineutils';
 import {VpLspExtenderPython} from '../../../outlineproviders/lspextenderpython';
 import {VpLspExtenderTypeScript} from '../../../outlineproviders/lspextendertypescript';
 import {TargetAdapterResolver, VpLspExtenderProvider} from '../../../outlineproviderAPI/lspextenderprovider';
+import {VpLspExtenderCpp} from '../../../outlineproviders/lspextendercpp';
+import {translateOutlineRanges} from '../../../visualprogramming/outline_entities';
+import {VisualizingTab} from '../../../visualprogramming/visualizer';
 
 let fixtureId = 0;
 
@@ -92,6 +95,19 @@ async function withJsTsFixture(language: JsTsLanguage, run: (fixture: Navigation
   try {
     fixture.source = await fixture.open('source.' + (language === 'javascript' ? 'js' : language === 'typescriptreact' ? 'tsx' : 'ts'),
       'lookup();\n', language);
+    await run(fixture);
+  } finally {
+    fixture.dispose();
+  }
+}
+
+const resolveCxxAdapter: TargetAdapterResolver = language =>
+  language === 'c' || language === 'cpp' ? new VpLspExtenderCpp(language) : undefined;
+
+async function withCxxFixture(language: 'c' | 'cpp', run: (fixture: NavigationFixture) => Promise<void>) {
+  const fixture = new NavigationFixture(new VpLspExtenderCpp(language));
+  try {
+    fixture.source = await fixture.open('source.' + language, 'lookup();\n', language);
     await run(fixture);
   } finally {
     fixture.dispose();
@@ -721,6 +737,314 @@ suite('Definition target navigation', () => {
         assert.ok(error.message.includes(second.uri.toString()), error.message);
         return true;
       });
+    });
+  });
+
+  for (const origin of ['c', 'cpp'] as const) {
+    const targetLanguage = origin === 'c' ? 'cpp' : 'c';
+    test(origin + ' follows the selected cross-family header target without substituting its implementation', async () => {
+      await withCxxFixture(origin, async fixture => {
+        const declaration = 'int chosen(int value);';
+        const document = await fixture.open('selected.h', '// selected header\n' + declaration, targetLanguage);
+        const chosen = symbol(document, declaration, 'chosen');
+        fixture.symbols.set(document.uri.toString(), [chosen]);
+        fixture.definitions = [{targetUri: document.uri, targetRange: chosen.range,
+          targetSelectionRange: chosen.selectionRange}];
+        const savedRange = JSON.stringify(chosen.range);
+        const outline = onlySymbol(await fixture.navigate(undefined, resolveCxxAdapter));
+        assert.strictEqual(outline.uri, document.uri.toString());
+        assert.strictEqual(outline.language, targetLanguage);
+        AssertX.range_equals(outline.totalRange, chosen.range);
+        AssertX.range_equals(outline.displayTextRange, chosen.selectionRange);
+        assert.strictEqual(sourceParts(document, outline), declaration);
+        assert.strictEqual(JSON.stringify(chosen.range), savedRange, 'provider ranges stay immutable');
+        assert.strictEqual(fixture.definitionReads.length, 1, 'source navigation uses semantic lookup once');
+
+        await translateOutlineRanges([outline]);
+        const restored = await OutlineUtils.provideSavedOutline(document, outline.sourceReference!,
+          new VpLspExtenderCpp(targetLanguage));
+        assert.strictEqual(restored.uri, document.uri.toString());
+        AssertX.range_equals((restored as Outline.Symbol).totalRange, chosen.range);
+        assert.strictEqual(fixture.definitionReads.length, 1, 'opening a row never redirects through semantics');
+      });
+    });
+
+    test(origin + ' opens an omitted local target as exact highlighted source, never its enclosing function', async () => {
+      await withCxxFixture(origin, async fixture => {
+        const declaration = 'int outer(void) { int local = 42; return local; }';
+        const document = await fixture.open('locals.' + origin, '// context\n' + declaration, origin);
+        const outer = symbol(document, declaration, 'outer');
+        fixture.symbols.set(document.uri.toString(), [outer]);
+        const local = rangeOf(document, 'local');
+        fixture.definitions = [{targetUri: document.uri, targetRange: outer.range, targetSelectionRange: local}];
+        const outline = onlySymbol(await fixture.navigate());
+        assert.strictEqual(outline.sourceReference?.symbol?.name, '<source>');
+        AssertX.range_equals(outline.totalRange, new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length)));
+        assert.strictEqual(sourceParts(document, outline), document.getText());
+        assert.deepStrictEqual(outline.sourceReference?.symbol?.selection,
+          [{line: local.start.line, character: local.start.character}, {line: local.end.line, character: local.end.character}]);
+        assert.ok(outline.definitionPosition?.isEqual(local.start), 'the exact provider position survives the raw view');
+      });
+    });
+
+    test(origin + ' opens omitted provider-confirmed macro definitions as exact compact constants', async () => {
+      await withCxxFixture(origin, async fixture => {
+        const macros = [
+          {name: 'NUM_BUCKETS', declaration: '#define NUM_BUCKETS 257'},
+          {name: 'BUCKET_INIT_256',
+            declaration: '#define BUCKET_INIT_256(b, i) BUCKET_INIT_128(b, i), BUCKET_INIT_128(b, i+128)'}
+        ];
+        const document = await fixture.open('parking_lot.' + origin,
+          '// surrounding source\n' + macros.map(macro => macro.declaration).join('\n')
+            + '\nstatic Bucket buckets[NUM_BUCKETS] = { BUCKET_INIT_256(buckets, 0) };\n', origin);
+        fixture.symbols.set(document.uri.toString(), []);
+        for (const [index, macro] of macros.entries()) {
+          const selection = rangeOf(document, macro.name);
+          fixture.definitions = index === 0 ? [new vscode.Location(document.uri, selection)]
+            : [{targetUri: document.uri,
+              targetRange: new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length)),
+              targetSelectionRange: selection}];
+          const providerTarget = JSON.stringify(fixture.definitions);
+          const outline = onlySymbol(await fixture.navigate());
+          assertSymbol(outline, document, macro.declaration, macro.name, macro.declaration, 'constant');
+          assert.strictEqual(outline.isCallable, false, 'function-like macros remain unexpanded source');
+          assert.ok(outline.definitionPosition?.isEqual(selection.start));
+          assert.strictEqual(outline.sourceReference?.symbol?.name, macro.name);
+          assert.strictEqual(outline.sourceReference?.symbol?.kind, vscode.SymbolKind.Constant);
+          assert.strictEqual(outline.sourceReference?.symbol?.path, null, 'the provider omitted this macro');
+          assert.deepStrictEqual(outline.sourceReference?.symbol?.selection,
+            [{line: selection.start.line, character: selection.start.character},
+              {line: selection.end.line, character: selection.end.character}]);
+          assert.strictEqual(JSON.stringify(fixture.definitions), providerTarget, 'semantic target ranges stay immutable');
+
+          await translateOutlineRanges([outline]);
+          const semanticReads = fixture.definitionReads.length;
+          const restored = await OutlineUtils.provideSavedOutline(document, outline.sourceReference!,
+            new VpLspExtenderCpp(origin));
+          assert.ok(restored instanceof Outline.Symbol);
+          assertSymbol(restored, document, macro.declaration, macro.name, macro.declaration, 'constant');
+          assert.deepStrictEqual(restored.sourceReference?.symbol?.selection, outline.sourceReference?.symbol?.selection);
+
+          const legacy = OutlineUtils.provideSourceOutline(fixture.adapter, document, selection.start, selection);
+          await translateOutlineRanges([legacy]);
+          const restoredLegacy = await OutlineUtils.provideSavedOutline(document, legacy.sourceReference!, fixture.adapter);
+          assert.ok(restoredLegacy instanceof Outline.Symbol);
+          assertSymbol(restoredLegacy, document, macro.declaration, macro.name, macro.declaration, 'constant');
+          assert.strictEqual(fixture.definitionReads.length, semanticReads, 'unchanged restores never rerun semantic lookup');
+        }
+      });
+    });
+
+    test(origin + ' retains UTF-16 and CRLF continued macro source without consuming the next line', async () => {
+      await withCxxFixture(origin, async fixture => {
+        const declaration = '#\tdefine\tBUCKET_INIT_256(b, i) \\\r\n'
+          + '\tBUCKET_INIT_128(b, i), \\\r\n'
+          + '\tBUCKET_INIT_128(b, (i) + 128) /* 🧭 */';
+        const content = '// 🧭 prefix\r\n' + declaration + '\r\nint next_line = 7;\r\n';
+        const document = await fixture.open('continued.' + origin, content, origin);
+        assert.strictEqual(document.getText(), content);
+        fixture.symbols.set(document.uri.toString(), []);
+        const selection = rangeOf(document, 'BUCKET_INIT_256');
+        fixture.definitions = [{targetUri: document.uri, targetRange: rangeOf(document, declaration),
+          targetSelectionRange: selection}];
+        const outline = onlySymbol(await fixture.navigate());
+        assertSymbol(outline, document, declaration, 'BUCKET_INIT_256', declaration, 'constant');
+        assert.strictEqual(outline.totalRange?.start.line, 1);
+        assert.strictEqual(outline.totalRange?.end.line, 3);
+        assert.strictEqual(outline.totalRange?.end.character, '\tBUCKET_INIT_128(b, (i) + 128) /* 🧭 */'.length);
+        assert.ok(outline.totalRange!.end.isBefore(rangeOf(document, 'int next_line = 7;').start));
+        assert.ok(!sourceParts(document, outline).includes('next_line'));
+        assert.ok(outline.definitionPosition?.isEqual(selection.start));
+      });
+    });
+
+    test(origin + ' keeps replacement identifiers, partial macro names and genuine nonmacros in raw source', async () => {
+      await withCxxFixture(origin, async fixture => {
+        const document = await fixture.open('nonmacro.' + origin,
+          '#define NUM_BUCKETS 257\n#define ALIAS NUM_BUCKETS\nint ordinary = NUM_BUCKETS;\n', origin);
+        fixture.symbols.set(document.uri.toString(), []);
+        const macroName = rangeOf(document, 'NUM_BUCKETS');
+        const replacement = rangeOf(document, 'NUM_BUCKETS', document.getText().indexOf('#define ALIAS'));
+        const partialName = new vscode.Range(macroName.start, macroName.end.translate(0, -1));
+        const fullRange = new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length));
+        for (const selection of [replacement, partialName, rangeOf(document, 'ordinary')]) {
+          fixture.definitions = [{targetUri: document.uri, targetRange: fullRange, targetSelectionRange: selection}];
+          const outline = onlySymbol(await fixture.navigate());
+          assert.strictEqual(outline.sourceReference?.symbol?.name, '<source>');
+          AssertX.range_equals(outline.totalRange, fullRange);
+          AssertX.range_equals(outline.displayTextRange, selection);
+          assert.strictEqual(sourceParts(document, outline), document.getText());
+          assert.ok(outline.definitionPosition?.isEqual(selection.start));
+          await translateOutlineRanges([outline]);
+          const semanticReads = fixture.definitionReads.length;
+          const restored = await OutlineUtils.provideSavedOutline(document, outline.sourceReference!, fixture.adapter);
+          assert.ok(restored instanceof Outline.Symbol);
+          assert.strictEqual(restored.sourceReference?.symbol?.name, '<source>');
+          AssertX.range_equals(restored.totalRange, fullRange);
+          AssertX.range_equals(restored.displayTextRange, selection);
+          assert.strictEqual(sourceParts(document, restored), document.getText());
+          assert.strictEqual(fixture.definitionReads.length, semanticReads);
+        }
+
+        fixture.source = document;
+        fixture.definitions = [];
+        assert.deepStrictEqual(await OutlineUtils.provideDefinitionOutline(fixture.adapter, document, macroName.start), [],
+          'a macro definition is not synthesized without a confirmed semantic target');
+      });
+    });
+
+    test(origin + ' preserves full-range and file-root targets without a guessed declaration', async () => {
+      await withCxxFixture(origin, async fixture => {
+        const declaration = 'int only(void) { return 1; }';
+        const document = await fixture.open('only.' + origin, declaration, origin);
+        const only = symbol(document, declaration, 'only');
+        fixture.symbols.set(document.uri.toString(), [only]);
+        fixture.definitions = [new vscode.Location(document.uri, only.range)];
+        AssertX.range_equals(onlySymbol(await fixture.navigate()).totalRange, only.range);
+        fixture.definitions = [new vscode.Location(document.uri, new vscode.Range(0, 0, 0, 0))];
+        assert.strictEqual(onlyFile(await fixture.navigate()).uri, document.uri.toString());
+        fixture.symbols.set(document.uri.toString(), []);
+        fixture.definitions = [new vscode.Location(document.uri, only.range)];
+        assert.strictEqual(sourceParts(document, onlyFile(await fixture.navigate())), declaration);
+      });
+    });
+
+    test(origin + ' has no enclosing-source fallback when semantics returns no target', async () => {
+      await withCxxFixture(origin, async fixture => {
+        fixture.symbols.set(fixture.source.uri.toString(), [symbol(fixture.source, 'lookup();', 'lookup')]);
+        fixture.definitions = [];
+        assert.deepStrictEqual(await fixture.navigate(), []);
+        assert.strictEqual(fixture.definitionReads.length, 1);
+      });
+    });
+
+    test(origin + ' cancellation settles before target reads or cross-family adapter resolution', async () => {
+      await withCxxFixture(origin, async fixture => {
+        fixture.definitions = [new vscode.Location(fixture.uri('first.h'), new vscode.Range(2, 1, 2, 4)),
+          new vscode.Location(fixture.uri('second.hpp'), new vscode.Range(3, 1, 3, 4))];
+        const reads = fixture.reads.slice();
+        const result = await fixture.navigate(async () => undefined,
+          () => assert.fail('cancelled choices never resolve target adapters'));
+        assert.strictEqual(result, null);
+        assert.deepStrictEqual(fixture.reads, reads);
+      });
+    });
+  }
+
+  test('ambiguous C++ provider selections stay source-backed at the selected identifier', async () => {
+    await withCxxFixture('cpp', async fixture => {
+      const declaration = 'int chosen() { return 1; }';
+      const document = await fixture.open('ambiguous.cpp', '// header\n' + declaration, 'cpp');
+      const first = symbol(document, declaration, 'chosen');
+      const second = symbol(document, declaration, 'chosen');
+      fixture.symbols.set(document.uri.toString(), [first, second]);
+      fixture.definitions = [new vscode.Location(document.uri, first.selectionRange)];
+      const outline = onlySymbol(await fixture.navigate());
+      assert.strictEqual(outline.sourceReference?.symbol?.name, '<source>');
+      assert.strictEqual(sourceParts(document, outline), document.getText());
+    });
+  });
+
+  test('C-family selected targets reject invalid coordinates rather than clamping them', async () => {
+    await withCxxFixture('c', async fixture => {
+      const document = await fixture.open('outside.c', 'int value;\n', 'c');
+      fixture.definitions = [new vscode.Location(document.uri, new vscode.Range(20, 0, 20, 4))];
+      await assert.rejects(fixture.navigate(), /resolved definition target is outside the current document/);
+    });
+  });
+
+  for (const resolver of [undefined, (() => undefined) as TargetAdapterResolver]) {
+    test('C-family routing requires a registered target adapter: ' + (resolver ? 'missing' : 'no resolver'), async () => {
+      await withCxxFixture('cpp', async fixture => {
+        const document = await fixture.open('foreign.h', 'int value;\n', 'c');
+        fixture.definitions = [new vscode.Location(document.uri, rangeOf(document, 'value'))];
+        await assert.rejects(fixture.navigate(undefined, resolver),
+          /unsupported language for this navigation: c\./);
+      });
+    });
+  }
+
+  test('a C-family origin never routes to another language family', async () => {
+    await withCxxFixture('cpp', async fixture => {
+      const document = await fixture.open('foreign.py', 'value = 1\n', 'python');
+      fixture.definitions = [new vscode.Location(document.uri, rangeOf(document, 'value'))];
+      await assert.rejects(fixture.navigate(undefined, () => assert.fail('families stay independent')),
+        /unsupported language for this navigation: python\./);
+    });
+  });
+
+  test('the canvas row message restores the exact C header declaration without semantic redirection', async () => {
+    await withCxxFixture('c', async fixture => {
+      const declaration = 'int chosen(int value);';
+      const document = await fixture.open('canvas.h', declaration, 'c');
+      const chosen = symbol(document, declaration, 'chosen');
+      fixture.symbols.set(document.uri.toString(), [chosen]);
+      fixture.definitions = [new vscode.Location(document.uri, chosen.selectionRange)];
+      const original = onlySymbol(await fixture.navigate());
+      await translateOutlineRanges([original]);
+      const reference = original.sourceReference!;
+      const semanticReads = fixture.definitionReads.length;
+      const responses: Array<{type: string; requestedId: string; data: Outline.Symbol[]}> = [];
+      const panel = {};
+      const tab = Object.create(VisualizingTab.prototype);
+      tab.__webviewPanel = panel;
+      tab._postOutlineMessage = (message: typeof responses[number]) => responses.push(message);
+      const execute = vscode.commands.executeCommand;
+      vscode.commands.executeCommand = <T>(command: string, ...args: unknown[]): Thenable<T | undefined> => {
+        if (command === 'vp.executeSavedOutlineProvider' && args[0] === reference) {
+          return OutlineUtils.provideSavedOutline(document, reference, fixture.adapter).then(outline => outline as T);
+        }
+        return execute<T>(command, ...args);
+      };
+      try {
+        await tab._receiveMessage({type: 'outline_requestByReference', requestId: 'row', data: reference}, panel);
+        assert.strictEqual(responses.length, 1, 'the row ticket settles exactly once');
+        assert.strictEqual(responses[0].type, 'visualizeOutline');
+        assert.strictEqual(responses[0].requestedId, 'row');
+        assert.strictEqual(responses[0].data[0].uri, document.uri.toString());
+        AssertX.range_equals(responses[0].data[0].totalRange, chosen.range);
+        assert.strictEqual(fixture.definitionReads.length, semanticReads, 'the row never asks for another implementation');
+      } finally {
+        vscode.commands.executeCommand = execute;
+      }
+    });
+  });
+
+  test('canvas exploration rejects stale C-family source coordinates before semantic lookup', async () => {
+    await withCxxFixture('cpp', async fixture => {
+      const responses: Array<{type: string; data: Array<{message: string}>}> = [];
+      const tab = Object.create(VisualizingTab.prototype);
+      tab._postOutlineMessage = (message: typeof responses[number]) => responses.push(message);
+      await tab._getOutlineAndSend(fixture.source.uri, new vscode.Position(0, 0), 'stale',
+        new vscode.Position(0, 6), null, undefined, '0'.repeat(64));
+      assert.strictEqual(responses.length, 1);
+      assert.strictEqual(responses[0].type, 'messageBox');
+      assert.match(responses[0].data[0].message, /Source changed since this node was opened/);
+      assert.deepStrictEqual(fixture.definitionReads, [], 'shifted coordinates never reach clangd');
+    });
+  });
+
+  test('Show in code selects a raw C-family target identifier instead of its source heading', async () => {
+    await withCxxFixture('c', async fixture => {
+      const document = await fixture.open('inactive.c', '#if 0\nint hidden;\n#endif\n', 'c');
+      const selection = rangeOf(document, 'hidden');
+      fixture.definitions = [new vscode.Location(document.uri, selection)];
+      const outline = onlySymbol(await fixture.navigate());
+      await translateOutlineRanges([outline]);
+      const editor = {selections: [] as vscode.Selection[], revealRange: (_range: vscode.Range) => {}} as vscode.TextEditor;
+      const show = vscode.window.showTextDocument;
+      vscode.window.showTextDocument = async (opened: vscode.TextDocument | vscode.Uri) => {
+        const uri = opened instanceof vscode.Uri ? opened : opened.uri;
+        assert.strictEqual(uri.toString(), document.uri.toString());
+        return editor;
+      };
+      try {
+        await Object.create(VisualizingTab.prototype)._showOutlineEntityInRawSource(outline);
+        assert.strictEqual(editor.selections.length, 1);
+        AssertX.range_equals(editor.selections[0], selection);
+      } finally {
+        vscode.window.showTextDocument = show;
+      }
     });
   });
 });

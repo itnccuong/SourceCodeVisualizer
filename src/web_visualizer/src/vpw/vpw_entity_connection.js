@@ -108,6 +108,18 @@ const VpwEntityConnection = (function (domSource, domTarget, sourceAnchor = null
     self.addEventListener ("vp_beforeDelete", self._vp_removeSelfFromSource);
   }
 
+  // Refreshing source content keeps the frame, graph edge and target dock alive.
+  self.vp_rebindSource = function(source, anchor = null)
+  {
+    Connectable.getInterface(self._vp_domSource)?.remove(self);
+    Connectable.makeConnectable(source);
+    self._vp_domSource = source;
+    self._vp_sourceAnchor = anchor;
+    self._vp_line.vp_rebindSource(source, anchor);
+    Connectable.getInterface(source).addConnection(self);
+    self._vp_line.vp_update();
+  };
+
 
 
   self._vp_initPosition = function()
@@ -181,6 +193,12 @@ const _VpwEntityConnectionSpecialLine = (function (domSource, domTarget, sourceA
     reg (new VpEventListener (listener_source, "vp_windowMoved",   self.vp_update));
     reg (new VpEventListener (listener_source, "vp_windowResizedByUser", self.vp_update));
   }
+
+  self.vp_rebindSource = function(source, anchor)
+  {
+    self._vp_source = source;
+    sourceAnchor = anchor;
+  };
 
 
 

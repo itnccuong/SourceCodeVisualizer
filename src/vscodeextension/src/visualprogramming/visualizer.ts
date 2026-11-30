@@ -9,6 +9,7 @@ import {DefinitionOutlineResult} from '../outlineproviderAPI/outlineprovider';
 import {translateOutlineRanges} from './outline_entities';
 import {CanvasFileV1, parseCanvasFile} from './canvas_format';
 import {chooseDefinitionTarget} from './definition_picker';
+import {computeDocumentHash} from '../outlineproviderAPI/source_reference';
 
 export interface ResolvedCanvas {
   canvas: CanvasFileV1;
@@ -270,7 +271,16 @@ export class VisualizingTab
         {
           const navigationData: Record<string, unknown> = this._isRecord(data) ? data : {};
           return this._getOutlineAndSend(navigationData.uri, navigationData.cursorStart, requestId,
-                                        navigationData.cursorEnd, requestPanel);
+                                        navigationData.cursorEnd, requestPanel, undefined, navigationData.sourceHash);
+        }
+      case "outline_requestByReference":
+        {
+          const reference = this._isRecord(data) ? data : {};
+          const symbol = this._isRecord(reference.symbol) ? reference.symbol : {};
+          const selection = Array.isArray(symbol.selection) ? symbol.selection : [];
+          const root = {line: 0, character: 0};
+          return this._getOutlineAndSend(reference.uri, selection[0] ?? root, requestId,
+                                        selection[1] ?? root, requestPanel, reference);
         }
       case "outline_requestLocationDefiner":
         {
@@ -285,9 +295,8 @@ export class VisualizingTab
       case "vp_host_openRawSource":
         {
           let outlineEntity: Outline.OutlineRange = Outline.OutlineRange.fromRawObject (data);
-          this._showOutlineEntityInRawSource (outlineEntity);
+          return this._showOutlineEntityInRawSource(outlineEntity);
         }
-        break;
 
       default:
     }
@@ -297,25 +306,33 @@ export class VisualizingTab
   // ------------------------------------------------------------------------
 
 
-  private _showOutlineEntityInRawSource (outlineEntity: Outline.OutlineRange)
+  private async _showOutlineEntityInRawSource(outlineEntity: Outline.OutlineRange)
   {
-    vscode.workspace.openTextDocument(vscode.Uri.parse (outlineEntity.uri)).then(doc => {
-      vscode.window.showTextDocument(doc).then(editor =>
-        {
-          if (!outlineEntity.displayTextRange)
-            return;
-
-          let rangeStart = outlineEntity.displayTextRange.start;
-          let rangeEnd = outlineEntity.displayTextRange.end;
-
-          // Put visible editor range here
-          var range = new vscode.Range(rangeStart, rangeEnd);
-          editor.revealRange(range);
-
-          // Put a cursor at the beginning of the range
-          editor.selections = [new vscode.Selection (rangeStart,rangeStart)];
-        });
-    });
+    try {
+      const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(outlineEntity.uri));
+      let range = outlineEntity.displayTextRange;
+      if (outlineEntity.language === 'c' || outlineEntity.language === 'cpp') {
+        const reference = outlineEntity.sourceReference;
+        if (reference?.documentHash && reference.documentHash !== computeDocumentHash(document.getText())) {
+          throw new Error('Source changed since this node was opened. Reopen the node before navigating.');
+        }
+        const selection = reference?.symbol?.selection;
+        if (selection) {
+          range = new vscode.Range(
+            this._normalizeNavigationPosition(selection[0], 'source selection start'),
+            this._normalizeNavigationPosition(selection[1], 'source selection end'));
+        }
+      }
+      if (!range || !document.validateRange(range).isEqual(range)) {
+        throw new Error('The source selection is outside the current document.');
+      }
+      const editor = await vscode.window.showTextDocument(document);
+      editor.revealRange(range);
+      const end = outlineEntity.language === 'c' || outlineEntity.language === 'cpp' ? range.end : range.start;
+      editor.selections = [new vscode.Selection(range.start, end)];
+    } catch (error) {
+      void vscode.window.showErrorMessage('Cannot show source: ' + (error instanceof Error ? error.message : String(error)));
+    }
   }
 
 
@@ -325,7 +342,9 @@ export class VisualizingTab
                                   cursorStart: unknown,
                                   requestedId: string | null,
                                   cursorEnd: unknown,
-                                  requestPanel: vscode.WebviewPanel | null = this.__webviewPanel)
+                                  requestPanel: vscode.WebviewPanel | null = this.__webviewPanel,
+                                  reference?: unknown,
+                                  sourceHash?: unknown)
   {
     let response: OutlineResponse;
     try {
@@ -340,9 +359,22 @@ export class VisualizingTab
         throw new Error('A source navigation request must include a valid URI.');
       }
 
-      const definitionResults = await vscode.commands.executeCommand<DefinitionOutlineResult>(
-        'vp.executeDefinitionProvider', documentUri, position,
-        chooseDefinitionTarget);
+      let definitionResults: DefinitionOutlineResult | undefined;
+      if (reference !== undefined) {
+        const restored = await vscode.commands.executeCommand<Outline.File | Outline.Symbol>(
+          'vp.executeSavedOutlineProvider', reference);
+        definitionResults = restored ? [restored] : undefined;
+      } else {
+        if (typeof sourceHash === 'string') {
+          const document = await vscode.workspace.openTextDocument(documentUri);
+          if ((document.languageId === 'c' || document.languageId === 'cpp')
+              && sourceHash !== computeDocumentHash(document.getText())) {
+            throw new Error('Source changed since this node was opened. Reopen the node before navigating.');
+          }
+        }
+        definitionResults = await vscode.commands.executeCommand<DefinitionOutlineResult>(
+          'vp.executeDefinitionProvider', documentUri, position, chooseDefinitionTarget);
+      }
       if (definitionResults === null) {
         response = {type: 'outline_cancelled', requestedId};
       } else if (definitionResults === undefined) {
