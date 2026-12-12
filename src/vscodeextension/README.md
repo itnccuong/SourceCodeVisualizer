@@ -69,31 +69,6 @@ This is source-structure navigation—not Kubernetes dependency discovery or Hel
 
 ![Exploring a Kubernetes manifest through nested configuration nodes](../../media_marketplace/yaml.gif)
 
-## Install and get started
-
-This fork is named **Source Code Visualizer (Fork)**, with extension ID `itnccuong.source-code-visualizer`. The [original Code Visualizer Marketplace listing](https://marketplace.visualstudio.com/items?itemName=visualprogrammingx.SourceCodeVisualizer) installs upstream, not this fork's additions.
-
-Install this fork's built `.vsix` through **Extensions → … → Install from VSIX…**. To build it yourself, see [Development](#development).
-
-Disable or uninstall the previous **Source Code Visualizer (Local)** build before installing this release.
-
-1. Open your project in VS Code and enable its language tooling.
-2. Put the cursor on a declaration or identifier, then right-click → **Visualize This**.
-3. Choose a new or existing canvas.
-4. Double-click source identifiers, or use **F12**, to continue exploring.
-
-To start from a whole file, right-click it in Explorer → **Visualize This**. The Command Palette also provides **Visual Programming: Visualize File** and **Visual Programming: Load from Canvas**.
-
-### C and C++: what to install
-
-- **Read source:** VS Code 1.146+ and this visualizer suffice. No compiler or successful build is required.
-- **Follow definitions:** Install [clangd for VS Code](https://marketplace.visualstudio.com/items?itemName=llvm-vs-code-extensions.vscode-clangd). It needs the **clangd executable**: check `clangd --version`. If missing, use the extension’s install prompt or the [clangd setup guide](https://clangd.llvm.org/installation). Microsoft C/C++ is not also required.
-- **Resolve project code accurately:** Open the project **folder** with its headers, SDK and compile flags. For CMake with Ninja or Makefiles, run `cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. For other build systems, use their compilation database. If clangd cannot find it, add `"clangd.arguments": ["--compile-commands-dir=/path/to/build"]` to workspace settings.
-
-Try **F12** on a known function call in the editor, then on the canvas. If both fail, check clangd diagnostics for missing headers or flags. For example, `<bits/stdc++.h>` needs GNU libstdc++ headers; clangd does not supply them. GCC is not required for every project.
-
-Click a literal filename in `#include "header.h"` or `#include <header.h>` on the canvas to open the header as a file node. If the editor has no target, the canvas checks beside the including file for quoted includes, then searches the open project for the requested path. If several files match, choose one. This helps you read source; it does not fix missing compiler include paths.
-
 ## Canvas controls
 
 | Action | Control |

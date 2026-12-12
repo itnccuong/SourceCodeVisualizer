@@ -69,69 +69,6 @@ if (!isObject (String.prototype.replaceAll))
 }
 
 /**
- * Animate movement of a DOM object
- *
- * Param `xySetterFunction_nullable`: callback function.
- *         Structure: func(element,x,y)
- *         Can be used to use a custom x/y-setter function for `elem`.
- *         (Example situation: setting should throw an event)
- **/
-function moveAnimated(elem, targetX, targetY, moveTimeMs, xySetterFunction_nullable)
-{
-  const time_start = Date.now();
-  const time_end   = time_start + moveTimeMs;
-
-  let startX = elem.offsetLeft;
-  let startY = elem.offsetTop;
-
-  let distX = targetX - startX;
-  let distY = targetY - startY;
-
-  let setXY = function(elem,x,y){
-    elem.style.left = x + "px";
-    elem.style.top  = y + "px";
-  };
-  if (xySetterFunction_nullable)
-    setXY = xySetterFunction_nullable;
-
-  // set final position after time is over
-  setTimeout (function()
-  {
-    clearInterval(id);
-    setXY (elem, targetX, targetY);
-  }, moveTimeMs);
-
-  let id = setInterval(move, 20); // 20 => 50fps
-
-  function move()
-  {
-    let time_cur = Date.now();
-    let percent_time = (time_cur - time_start) / moveTimeMs;
-
-    /**
-     *  The following are examples of different interpolations
-     **/
-
-    // linear interpolation
-    //let percent_space = percent_time
-
-    // cos interpolation
-    //let percent_space = 1-( (1+Math.cos(percent_time*Math.PI))/2 );
-
-    // fade-in to target
-    let percent_space = 1-((percent_time-1)*(percent_time-1));
-
-    // fade-out from source
-    //let percent_space = ((percent_time)*(percent_time));
-
-    let posX = startX + (distX*percent_space);
-    let posY = startY + (distY*percent_space);
-    setXY (elem, posX, posY);
-  }
-
-}
-
-/**
  * Return val, but
  *         never smaller than `lowerBound`
  *         never higher than `upperBound`

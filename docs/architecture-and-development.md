@@ -143,7 +143,7 @@ Requests use `requestId`; outline replies use `requestedId`. The controller reme
 - Extension TypeScript: use the **Run Extension** debugger and source breakpoints.
 - Canvas JavaScript: use **Webview Developer Tools** and breakpoints in the loaded `web_visualizer.js`. This custom bundle does not generate source maps.
 - A message send is not a normal function call: Step Into does not cross into the other runtime. Set a breakpoint on each receiving side.
-- Boxes are added to the DOM during `_visualizeOutline()`. Connection docking starts a timer-based animation; movement events later update line endpoints. Creating a connection and visibly drawing its line are separate steps.
+- Boxes are added to the DOM during `_visualizeOutline()`. A connector docks on animation frames; movement events update a retained SVG line between its source and docker. Drag, redock, or deletion cancels the old motion. Reduced-motion users see the final position immediately.
 
 ## II. Development Boundaries
 
@@ -242,7 +242,7 @@ Paths are under `src/web_visualizer/src/` unless stated otherwise.
 | `vgf/vgf_world.js` | World root, scale, and coordinate conversion |
 | `vgf/vgf_navigationarea.js` | Background pan, wheel scrolling, and zoom |
 | `vgf/` | Reusable GUI primitives: windows, docking, widgets, menus, and canvas lines |
-| `utils/std.js` | Shared helpers, including timer-driven `moveAnimated()` |
+| `utils/std.js` | Shared DOM and geometry helpers |
 | `highlightjs/` | Vendored syntax-highlighting code/styles |
 | `src/vscodeextension/media/scriptsVscDependant.js` | Handwritten webview bridge: `const gBackend = acquireVsCodeApi()` |
 
