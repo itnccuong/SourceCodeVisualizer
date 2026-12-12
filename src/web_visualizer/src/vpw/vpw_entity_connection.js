@@ -319,8 +319,7 @@ const _VpwEntityConnectionSpecialLine = (function (domSource, domTarget, sourceA
     let x2 = -self.self_relX;
     let y2 = -self._vp_target.getBoundingClientRect().height/scale;
 
-    self.vp_setStart (p1[0],p1[1]);
-    self.vp_setEnd (x2, y2);
+    self.vp_setEndpoints (p1[0], p1[1], x2, y2);
   }
 
 

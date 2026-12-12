@@ -1,5 +1,13 @@
 # Change Log
 
+## [v1.1.2]
+
+- Removed the install and getting-started instructions from the Marketplace README.
+
+## [v1.1.1]
+
+- Fixed stuttering when drawing a connection between components. Connectors now animate on display frames and dock immediately when reduced motion is enabled.
+
 ## [v1.1.0]
 
 - Display C and C++ declarations directly from the editor buffer rather than guessing where a body starts. Source remains readable when clangd cannot resolve a declaration or an inactive branch.

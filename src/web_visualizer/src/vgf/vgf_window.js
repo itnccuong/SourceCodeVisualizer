@@ -213,8 +213,3 @@ function vgf_window_unfocus_visually(vpwWindow)
 }
 
 
-
-function vgf_window_setXY(self, x, y)
-{
-  return self.vp_setXY (x,y);
-}

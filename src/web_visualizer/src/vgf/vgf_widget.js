@@ -181,6 +181,7 @@ function VgfWidget_createFrom(self)
     self._vp_eventListenersForForeignObjects.forEach( el => {
       el.object.removeEventListener (el.strEvent, el.func);
     });
+    self._vp_eventListenersForForeignObjects.length = 0;
   }
 
 

@@ -6,10 +6,50 @@
 function vgf_make_dockable_leftSide (vgf_widget)
 {
   let self = vgf_widget;
+  let frame = null;
+  let destinationY = null;
+
+  const cancelMove = function()
+  {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    destinationY = null;
+  };
+
+  const moveTo = function(x, y, duration)
+  {
+    cancelMove();
+    const startX = self.offsetLeft, startY = self.offsetTop;
+    if (!duration || (startX === x && startY === y)
+      || window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+    {
+      self.vp_setXY(x, y);
+      return;
+    }
+    destinationY = y;
+    let startTime = null;
+    const step = function(now)
+    {
+      startTime ??= now;
+      const t = Math.min(1, (now - startTime) / duration);
+      if (t === 1)
+      {
+        cancelMove();
+        self.vp_setXY(x, y);
+        return;
+      }
+      const remaining = (1 - t) ** 2;
+      frame = requestAnimationFrame(step);
+      self.vp_setXY(x + (startX - x) * remaining, y + (startY - y) * remaining);
+    };
+    frame = requestAnimationFrame(step);
+  };
+
   let constructor = function()
   {
     self.vp_move_activator_object.addEventListener ("mouseup", self.vp_dock_fromEvent);
     self.addEventListener ("vp_windowBeforeStartMoving", self.vp_undock);
+    self.addEventListener ("vp_beforeDelete", cancelMove);
 
     // Remember y position, that was set after docking
     //  Background: Expanding/shrinking of parent, will change self's y position.
@@ -23,15 +63,15 @@ function vgf_make_dockable_leftSide (vgf_widget)
 
   let onParentSizeChanged = function(event){
     let y = vgf_button_movable_dockable_getYWithinElement (self, event.target, self._vp_yPositionAtDockingTime);
-    if ((self.offsetTop-y) <= 10 )
-      moveAnimated (self, self.offsetLeftonParentSizeChanged, y, 400, vgf_window_setXY);
-    else
-      vgf_window_setXY (self, self.offsetLeft, y);
+    if (destinationY !== y)
+      moveTo(-self.offsetWidth, y, Math.abs(self.offsetTop - y) <= 10 ? 400 : 0);
   }
 
   let adjustPosition_instant = function(event){
     let y = vgf_button_movable_dockable_getYWithinElement (self, event.target, self._vp_yPositionAtDockingTime);
-    vgf_window_setXY (self, self.offsetLeft, y);
+    // ResizeObserver also fires on attachment, before docking has finished.
+    if (destinationY !== y)
+      moveTo(-self.offsetWidth, y, 0);
   }
 
 
@@ -60,7 +100,8 @@ function vgf_make_dockable_leftSide (vgf_widget)
   self.vp_undock = function()
   {
     // remove event listening
-    self.vp_clearEventListenerForForeignObject()
+    cancelMove();
+    self.vp_clearEventListenerForForeignObject();
   }
 
 
@@ -76,6 +117,7 @@ function vgf_make_dockable_leftSide (vgf_widget)
   self.vp_dock = function(target, options = {})
   {
     let parent = target;
+    self.vp_undock();
     vgf_widget_dock (self, parent);
 
     if (!parent.vp_isWorld())
@@ -88,10 +130,7 @@ function vgf_make_dockable_leftSide (vgf_widget)
       // adjust to left side outside of window
       let x = -self.offsetWidth;
       let y = vgf_button_movable_dockable_getYWithinElement (self, target, options.y);
-      if (options.animate === false)
-        vgf_window_setXY (self, x, y);
-      else
-        moveAnimated (self, x, y, 500, vgf_window_setXY);
+      moveTo(x, y, options.animate === false ? 0 : 500);
 
       self._vp_yPositionAtDockingTime = y;
     }
